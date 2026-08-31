@@ -11,8 +11,9 @@
   overflow: visible;
   position: absolute;
 
-  background: linear-gradient(-30deg, rgba(240,218,189, 0.9), rgba(255, 244, 232, 0.9));
-  border: solid 1px #999;
+  background: var(--udon-panel-body, linear-gradient(-30deg, rgba(240,218,189, 0.9), rgba(255, 244, 232, 0.9)));
+  border: solid 1px var(--udon-panel-border, #999);
+  border-radius: var(--udon-panel-radius, 0);
   padding: 0px;
 
   white-space: nowrap;
@@ -25,6 +26,34 @@
   -moz-user-drag: none;
   -webkit-user-drag: none;
   z-index: 2000000;
+}
+
+/* Remake / expedition decorative shell — hitbox stays rectangular */
+:host-context(html[data-ui-theme='remake']) .component,
+:host-context(html[data-ui-theme='expedition']) .component {
+  background: transparent;
+  border-color: transparent;
+}
+:host-context(html[data-ui-theme='remake']) .component::before,
+:host-context(html[data-ui-theme='expedition']) .component::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--udon-panel-body, rgba(18, 36, 64, 0.88));
+  border: 1px solid var(--udon-panel-border, rgba(100, 180, 255, 0.4));
+}
+:host-context(html[data-ui-theme='remake']) .component::before {
+  transform: skewX(calc(var(--udon-panel-skew, -8deg) * 0.35));
+  box-shadow: 0 0 0 1px var(--udon-panel-border, rgba(100, 180, 255, 0.4));
+}
+:host-context(html[data-ui-theme='expedition']) .component::before {
+  inset: -2px -4px -3px -2px;
+  clip-path: polygon(
+    1% 0, 98% 1%, 100% 7%, 99% 94%, 96% 100%,
+    3% 99%, 0 90%, 1% 5%
+  );
 }
 
 /* Keep altitude / editable fields selectable for typing. */
@@ -96,8 +125,8 @@
   text-align: center;
   padding: 4px 16px;
   margin: 0 2px;
-  color: #444;
-  border-bottom: 1px solid #AAA;
+  color: var(--udon-panel-text, #444);
+  border-bottom: 1px solid var(--udon-panel-border, #AAA);
 }
 
 .title-row {
@@ -125,7 +154,7 @@ hr.separator {
   margin: 0.1em -12px;
   height: 1px;
   border: 0;
-  background-color: #AAA;
+  background-color: var(--udon-panel-border, #AAA);
 }
 .sub-menu-arrow {
   display: inline-block;
@@ -145,7 +174,7 @@ ul > li {
 
   padding: 2px 20px;
   font-size: 12px;
-  color: #444;
+  color: var(--udon-panel-text, #444);
   -moz-user-select: none;
   -webkit-user-select: none;
   user-select: none;
@@ -154,8 +183,8 @@ ul > li.disabled {
   cursor: default;
 }
 ul > li.hasHighlight:hover {
-  color: #CCC;
-  background-color: rgba(30, 30, 30, 0.8);
+  color: var(--udon-chrome-text, #CCC);
+  background-color: var(--udon-world-nametag-bg, rgba(30, 30, 30, 0.8));
 }
 ul > li.has-color.hasHighlight:hover {
   text-shadow: 
@@ -193,14 +222,14 @@ input.altitude {
 }
 
 .altitude-view {
-  color: black;
+  color: var(--udon-panel-text, #444);
   vertical-align: top;
   width: 3em;
   text-align: right;
 }
 
 .ruler {
-  color: #444;
+  color: var(--udon-panel-text, #444);
   font-size: small;
   padding-left: 4px;
   padding-right: 2px;

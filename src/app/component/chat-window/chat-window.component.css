@@ -29,8 +29,8 @@
   position: sticky;
   bottom : 0;
   width: 100%;
-  background-color: rgba(240,218,189, 0.8);
-  border-top:1px dotted #666;
+  background: var(--udon-chat-sticky-bg, rgba(240,218,189, 0.8));
+  border-top: 1px dotted var(--udon-panel-border, #666);
   margin-bottom: 0;
 }
 
@@ -54,7 +54,7 @@
   border: none;
   border-radius: 50%;
   background-color: rgba(255, 255, 255, 0.55);
-  color: #555;
+  color: var(--udon-panel-title, #555);
   cursor: pointer;
   opacity: 0.45;
   line-height: 1;
@@ -102,10 +102,10 @@
   height: 36px;
   padding: 0;
   margin: 0;
-  border: solid 1px #555;
+  border: solid 1px var(--udon-panel-title, #555);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.55);
-  color: #444;
+  color: var(--udon-panel-text, #444);
   cursor: pointer;
   line-height: 1;
   box-sizing: border-box;
@@ -119,8 +119,8 @@
 
 .toolbar-more:hover,
 .chat-toolbar.actions-open .toolbar-more {
-  background-color: #555;
-  color: #eee;
+  background-color: var(--udon-panel-title, #555);
+  color: var(--udon-panel-title-text, #eee);
 }
 
 .chat-toolbar-actions {
@@ -154,10 +154,10 @@
   padding: 5px 8px;
   font-size: 12px;
   line-height: 1.35;
-  color: #3a2f24;
-  background: linear-gradient(-30deg, rgba(240, 218, 189, 1), rgba(255, 244, 232, 1));
-  border: solid 1px #999;
-  border-left: solid 4px #555;
+  color: var(--udon-settings-ink, #3a2f24);
+  background: var(--udon-panel-body, linear-gradient(-30deg, rgba(240, 218, 189, 1), rgba(255, 244, 232, 1)));
+  border: solid 1px var(--udon-panel-border, #999);
+  border-left: solid 4px var(--udon-panel-title, #555);
   border-radius: 4px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
   white-space: nowrap;
@@ -179,7 +179,7 @@
 }
 
 .private-members-tip-empty {
-  color: #7a6a58;
+  color: var(--udon-chrome-muted, #7a6a58);
   font-weight: normal;
 }
 
@@ -193,8 +193,8 @@
   outline: 0;
   font-size: 12px;
   background-color: transparent;
-  color: #444; 
-  border: solid 1px #555;
+  color: var(--udon-panel-text, #444);
+  border: solid 1px var(--udon-panel-title, #555);
   padding: 2px 8px;
   margin: 2px;
   border-radius: 100px;
@@ -204,14 +204,14 @@
 }
 
 .chat-tab input[type="radio"] + div:hover {
-  background-color: #888;
-  color: #eee;
-  border: solid 1px #555;
+  background-color: var(--udon-chrome-muted, #888);
+  color: var(--udon-chrome-text, #eee);
+  border: solid 1px var(--udon-panel-title, #555);
 }
 
 .chat-tab input[type="radio"]:checked + div {
-  background: #555;
-  color: #CCC;
+  background: var(--udon-panel-title, #555);
+  color: var(--udon-panel-title-text, #CCC);
 }
 
 .badge {
@@ -222,17 +222,17 @@
 
 .tab-setting {
   background-color: transparent;
-  color: #444; 
-  border: solid 1px #555;
+  color: var(--udon-panel-text, #444);
+  border: solid 1px var(--udon-panel-title, #555);
   padding: 2px 4px;
   border-radius: 5px;
   cursor: pointer;
 }
 
 .tab-setting:hover {
-  background-color: #888;
-  color: #eee;
-  border: solid 1px #555;
+  background-color: var(--udon-chrome-muted, #888);
+  color: var(--udon-chrome-text, #eee);
+  border: solid 1px var(--udon-panel-title, #555);
 }
 
 .small-font {
@@ -329,8 +329,8 @@ button.indicate .local-mark {
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
-  background: linear-gradient(180deg, rgba(243, 230, 212, 0.97) 0%, #f3e6d4 18%);
-  border-top: 1px solid rgba(102, 85, 68, 0.35);
+  background: var(--udon-chat-sticky-bg-solid, linear-gradient(180deg, rgba(243, 230, 212, 0.97) 0%, #f3e6d4 18%));
+  border-top: 1px solid var(--udon-chat-sticky-border, rgba(102, 85, 68, 0.35));
   box-shadow: 0 -6px 16px rgba(60, 40, 20, 0.08);
   flex-shrink: 0;
   z-index: 2;

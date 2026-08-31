@@ -284,8 +284,8 @@
 }
 
 .is-black-background {
-  color: #CCC;
-  background-color: rgba(30, 30, 30, 0.8);
+  color: var(--udon-world-nametag-text, #CCC);
+  background-color: var(--udon-world-nametag-bg, rgba(30, 30, 30, 0.8));
 }
 
 .textarea {
@@ -318,8 +318,8 @@
 }
 
 .is-black-background {
-  color: #CCC;
-  background-color: rgba(30, 30, 30, 0.8);
+  color: var(--udon-world-nametag-text, #CCC);
+  background-color: var(--udon-world-nametag-bg, rgba(30, 30, 30, 0.8));
 }
 
 .is-outline-text {

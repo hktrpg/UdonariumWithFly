@@ -27,9 +27,9 @@
 }
 
 .name-tag {
-  color: #444;
-  background-color: whitesmoke;
-  border: 2px solid #444;
+  color: var(--udon-world-nametag-stand-text, #444);
+  background-color: var(--udon-world-nametag-stand-bg, whitesmoke);
+  border: 2px solid var(--udon-world-nametag-stand-border, #444);
   border-radius: 24px 24px 24px 24px;
   padding: 4px 12px;
   bottom: 2px;
