@@ -1,4 +1,5 @@
 import { ImageFile } from './core/file-storage/image-file';
+import { modelAssets } from './terrain-model/model-assets';
 import { SyncObject, SyncVar } from './core/synchronize-object/decorator';
 import { MathUtil } from './core/system/util/math-util';
 import { DataElement } from './data-element';
@@ -71,6 +72,12 @@ export class Terrain extends TabletopObject {
   /** When true, width / depth / height edits and corner drag keep proportions. */
   @SyncVar() lockAspectRatio: boolean = false;
   @SyncVar() mode: TerrainViewState = TerrainViewState.ALL;
+  onStoreRemoved() {
+    super.onStoreRemoved();
+    modelAssets.releaseUnused(this.modelIdentifier);
+  }
+
+  @SyncVar() modelIdentifier = '';
   @SyncVar() rotate: number = 0;
   @SyncVar() isDropShadow: boolean = true;
   @SyncVar() isSurfaceShading: boolean = true

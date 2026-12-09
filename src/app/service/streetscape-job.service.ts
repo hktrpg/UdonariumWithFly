@@ -1,3 +1,4 @@
+import { EventSystem } from '@udonarium/core/system';
 import { Injectable } from '@angular/core';
 
 export type StreetscapeJobPhase = 'idle' | 'running' | 'done' | 'error';
@@ -18,6 +19,21 @@ export class StreetscapeJobService {
   private listeners = new Set<() => void>();
   private progressPersistAt = 0;
 
+  constructor() {
+    EventSystem.register(this)
+      .on('NETWORK_SESSION_CHANGING', () => this.cancel())
+      .on('CLOSE_NETWORK', () => this.cancel()).on('OPEN_NETWORK', () => this.cancel());
+  }
+
+  ngOnDestroy() {
+    this.cancel();
+    EventSystem.unregister(this);
+  }
+
+  owns(signal: AbortSignal): boolean {
+    return this.abort?.signal === signal && !signal.aborted;
+  }
+
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
@@ -32,6 +48,7 @@ export class StreetscapeJobService {
   begin(): AbortSignal {
     this.abort?.abort();
     this.abort = new AbortController();
+    this.progressPersistAt = 0;
     this.busy = true;
     this.phase = 'running';
     this.notify();
@@ -53,7 +70,8 @@ export class StreetscapeJobService {
     return true;
   }
 
-  finish(status?: string) {
+  finish(signal: AbortSignal, status?: string) {
+    if (!this.owns(signal)) return;
     this.busy = false;
     this.phase = 'done';
     this.abort = null;
@@ -61,7 +79,8 @@ export class StreetscapeJobService {
     this.notify();
   }
 
-  fail(status = '') {
+  fail(signal: AbortSignal, status = '') {
+    if (!this.owns(signal)) return;
     this.busy = false;
     this.phase = 'error';
     this.abort = null;

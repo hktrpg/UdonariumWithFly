@@ -35,7 +35,21 @@ export class DeviceResourceProfileService implements OnDestroy {
   readonly policy$ = this.policySubject.asObservable();
   private lastSnapshot: ResourceSnapshot | null = null;
 
-  constructor(private mobileLayout: MobileLayoutService) { }
+  preference: ResourceTier | 'auto' = 'auto';
+
+  constructor(private mobileLayout: MobileLayoutService) {
+    try {
+      const saved = localStorage.getItem('udonarium.resource-tier');
+      if (saved === 'low' || saved === 'medium' || saved === 'high') this.preference = saved;
+    } catch { /* Storage may be unavailable in a private window. */ }
+  }
+
+  setPreference(value: ResourceTier | 'auto'): void {
+    if (!['auto', 'low', 'medium', 'high'].includes(value)) return;
+    this.preference = value;
+    try { localStorage.setItem('udonarium.resource-tier', value); } catch { /* Session-only choice. */ }
+    this.scanAndApply();
+  }
 
   ngOnDestroy(): void {
     this.policySubject.complete();
@@ -54,7 +68,7 @@ export class DeviceResourceProfileService implements OnDestroy {
     const media = collectRoomMediaStats();
     const incompleteCount =
       media.image.incomplete + media.audio.incomplete + media.pdf.incomplete + media.video.incomplete;
-    const tier = this.resolveTier(media.totalBytes);
+    const tier = this.preference === 'auto' ? this.resolveTier(media.totalBytes) : this.preference;
     const policy = applyResourcePolicy(tier);
     this.policySubject.next(policy);
 

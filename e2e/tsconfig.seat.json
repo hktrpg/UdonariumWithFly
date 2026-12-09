@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.app.json",
+  "compilerOptions": { "rootDir": ".." },
+  "files": ["seat.ts", "../src/native-date-polyfill.ts"],
+  "include": ["../src/**/*.d.ts"]
+}

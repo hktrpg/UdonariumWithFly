@@ -55,14 +55,14 @@
         </select>
       </span>
       <span class="dicebot-wrap" style="white-space: nowrap" [class.is-collapsed]="isDiceBotCollapsed">
-        <select class="dicebot-select" #select *ngIf="diceBotInfosIndexed.length > 0" style="width: 11em;" (change)="loadDiceBot(select.value)" [(ngModel)]="gameType" [ngModelOptions]="{standalone: true}"
+        <select class="dicebot-select" #select *ngIf="diceBotInfosIndexed.length > 0" style="width: 11em;" [(ngModel)]="gameType" [ngModelOptions]="{standalone: true}"
           [ngClass]="{'not-specified': gameType == 'DiceBot' || gameType == ''}">
           <option value="DiceBot" class="not-specified">{{ 'chat.diceBotUnspecified' | i18n }}</option>
           <optgroup *ngFor="let group of diceBotInfosIndexed" class="dice-bot-group" label="{{group.index}}">
             <option *ngFor="let diceBotInfo of group.infos" value="{{diceBotInfo.id}}">{{diceBotInfo.game}}</option>
           </optgroup>
         </select>
-        <select class="dicebot-select" #select *ngIf="diceBotInfosIndexed.length < 1" style="width: 11em;" (change)="loadDiceBot(select.value)" [(ngModel)]="gameType" [ngModelOptions]="{standalone: true}" disabled
+        <select class="dicebot-select" #select *ngIf="diceBotInfosIndexed.length < 1" style="width: 11em;" [(ngModel)]="gameType" [ngModelOptions]="{standalone: true}" disabled
           [ngClass]="{'not-specified': gameType == 'DiceBot' || gameType == ''}">
           <option value="DiceBot" class="not-specified">{{ 'chat.diceBotLoading' | i18n }}</option>
         </select>
@@ -85,6 +85,8 @@
       </span>
       <button style="margin-left: 0.6em; font-size: smaller;" type="button" (click)="farewellStand()">{{ 'chat.standExit' | i18n }}</button>
     </div>
+    <small *ngIf="isPrivateTab" role="note">{{ 'session.privateTab' | i18n }}</small>
+    <small *ngIf="isDirect" role="note">{{ 'session.whisper' | i18n }}</small>
     <div class="composer-row" [class.is-drag-over]="isDragOverAttach"
       (dragover)="onDragOverAttach($event)" (dragleave)="onDragLeaveAttach($event)" (drop)="onDropAttach($event)">
       <div class="attach-preview" *ngIf="pendingAttachedImages.length || isAttachingImages">

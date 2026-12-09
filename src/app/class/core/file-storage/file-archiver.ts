@@ -1,6 +1,8 @@
 import { BlobReader, BlobWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
 import { saveAs } from 'file-saver';
 
+import { modelFilePattern } from '../../terrain-model/direct-model-package';
+import { modelAssets } from '../../terrain-model/model-assets';
 import { AudioLibrary } from '@udonarium/audio-library';
 import { EventSystem } from '../system';
 import { StringUtil } from '../system/util/string-util';
@@ -45,6 +47,7 @@ export class FileArchiver {
   private maxPdfSize = IMAGE_SOURCE_MAX_BYTES;
   private maxVideoSize = 50 * MEGA_BYTE;
   private loadDepth = 0;
+  private unreadableModels = new Set<string>();
   /** Oversized audio rejected during the current outermost load batch. */
   private pendingAudioRejects: { name: string; reason: 'tooLarge' }[] = [];
 
@@ -58,6 +61,7 @@ export class FileArchiver {
   initialize() {
     this.destroy();
     this.addEventListeners();
+    modelAssets.initialize();
   }
 
   private destroy() {
@@ -100,21 +104,32 @@ export class FileArchiver {
   /** True when the outermost load batch opened at least one ZIP (room archive path). */
   private loadHadZip = false;
 
-  async load(files: File[]): Promise<void>
-  async load(files: FileList): Promise<void>
-  async load(files: any): Promise<void> {
+  async load(files: File[] | FileList, missingModels: readonly string[] = []): Promise<void> {
     if (!files) return;
-    let loadFiles: File[] = files instanceof FileList ? toArrayOfFileList(files) : files;
+    const loadFiles: File[] = files instanceof FileList ? toArrayOfFileList(files) : files;
 
     this.loadDepth++;
     if (this.loadDepth === 1) {
       this.loadHadZip = false;
       this.pendingAudioRejects = [];
+      this.unreadableModels.clear();
+      modelAssets.beginRestore();
     }
+    for (const name of missingModels) this.unreadableModels.add(name);
     const nameService = AudioImportNameService.instance;
     nameService?.beginBatch();
     try {
       for (let file of loadFiles) {
+        const modelName = file.name.split(/[\\/]/).pop();
+        if (modelFilePattern.test(modelName)) {
+          try { await modelAssets.restore(file); }
+          catch (error) {
+            if (error?.name === 'AbortError') throw error;
+            this.unreadableModels.add(modelName);
+          }
+          EventSystem.trigger('FILE_LOADED', { file });
+          continue;
+        }
         await this.handleImage(file);
         await this.handleAudio(file);
         await this.handlePdf(file);
@@ -132,6 +147,11 @@ export class FileArchiver {
       nameService?.endBatch();
       this.loadDepth--;
       if (this.loadDepth === 0) {
+        modelAssets.endRestore();
+        if (this.unreadableModels.size) {
+          EventSystem.trigger('MODEL_IMPORT_INCOMPLETE', { count: this.unreadableModels.size });
+          this.unreadableModels.clear();
+        }
         if (this.pendingAudioRejects.length) {
           EventSystem.trigger('AUDIO_IMPORT_REJECTED', {
             rejects: this.pendingAudioRejects.slice(),
@@ -185,6 +205,10 @@ export class FileArchiver {
 
   /** Import one media blob from folder backup media/ (reuses ZIP restore handlers). */
   async importMediaFile(file: File): Promise<void> {
+    if (modelFilePattern.test(file.name)) {
+      await modelAssets.restore(file, 'referenced');
+      return;
+    }
     await this.handleImage(file, { revive: false });
     await this.handleAudio(file, { revive: false });
     await this.handlePdf(file);
@@ -340,7 +364,7 @@ export class FileArchiver {
     await Promise.all(Array.from(saveFiles).map(async file => {
       let prevProgress = 0;
       sumTotal += file.size;
-      zipWriter.add(file.name, new BlobReader(file), {
+      await zipWriter.add(file.name, new BlobReader(file), {
         async onprogress(progress, total) {
           sumProgress += progress - prevProgress;
           prevProgress = progress;

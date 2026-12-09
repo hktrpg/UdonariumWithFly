@@ -20,6 +20,7 @@ export class BufferSharingTask<T> {
   private chanks: Uint8Array[] = [];
   private chankSize: number = 32 * 1024;
   private chankReceiveCount: number = 0;
+  private receiveByteLimit = Infinity;
   private sendChankTimer: number;
   /** Peer we are exchanging chunks with. Send tasks set this from sendTo; receive from first FILE_SEND_CHANK. */
   private remotePeerId: string = null;
@@ -62,8 +63,9 @@ export class BufferSharingTask<T> {
     return task;
   }
 
-  static createReceiveTask<T>(identifier: string, fromPeerId?: string): BufferSharingTask<T> {
+  static createReceiveTask<T>(identifier: string, fromPeerId?: string, maxBytes = Infinity): BufferSharingTask<T> {
     let task = new BufferSharingTask<T>(identifier);
+    task.receiveByteLimit = maxBytes;
     if (fromPeerId) task.remotePeerId = fromPeerId;
     task.onstart = () => task.initializeReceive();
     return task;
@@ -205,6 +207,12 @@ export class BufferSharingTask<T> {
     this.chankReceiveCount = 0;
     EventSystem.register(this)
       .on<ChankData>('FILE_SEND_CHANK_' + this.identifier, event => {
+        if (this.remotePeerId && event.sendFrom !== this.remotePeerId) return;
+        const { index, length, chank } = event.data;
+        if (!Number.isSafeInteger(length) || length <= 0 || length > Math.ceil(this.receiveByteLimit / this.chankSize)
+          || !Number.isSafeInteger(index) || index < 0 || index >= length || !(chank instanceof Uint8Array)
+          || chank.byteLength > this.chankSize || index * this.chankSize + chank.byteLength > this.receiveByteLimit
+          || (this.chanks.length > 0 && this.chanks.length !== length)) return;
         if (!this.remotePeerId && event.sendFrom) this.remotePeerId = event.sendFrom;
         if (this.chanks.length < 1) this.chanks = new Array(event.data.length);
 

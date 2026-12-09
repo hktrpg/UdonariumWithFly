@@ -7,6 +7,11 @@
         <option *ngFor="let loc of i18n.locales" [value]="loc.id">{{ loc.nativeLabel }}</option>
       </select>
     </div>
+    <label class="lang-row">{{ 'session.quality' | i18n }}
+      <select [ngModel]="quality.preference" (ngModelChange)="quality.setPreference($event)">
+        <option *ngFor="let tier of ['auto','low','medium','high']" [value]="tier">{{ ('session.' + tier) | i18n }}</option>
+      </select>
+    </label>
   </section>
 
   <section class="card card-dense" *ngIf="myPeer">

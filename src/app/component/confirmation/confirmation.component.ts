@@ -44,6 +44,7 @@ export class ConfirmationComponent implements OnInit, OnDestroy {
 
   /** Optional radio choices; OK resolves `{ choice, remember }` when set. */
   choices: { id: string; label: string }[] = [];
+  choiceDetails: Record<string, { label: string; items: string[] }[]> = {};
   choiceValue: string = '';
   rememberLabel: string = '';
   rememberValue: boolean = false;
@@ -81,6 +82,7 @@ export class ConfirmationComponent implements OnInit, OnDestroy {
     this.inputLabel = modalService.option.inputLabel ? modalService.option.inputLabel : '';
     this.inputValue = modalService.option.inputValue != null ? String(modalService.option.inputValue) : '';
     this.inputPlaceholder = modalService.option.inputPlaceholder ? modalService.option.inputPlaceholder : '';
+    this.choiceDetails = modalService.option.choiceDetails ?? {};
     this.choices = Array.isArray(modalService.option.choices) ? modalService.option.choices : [];
     this.requireChoice = !!modalService.option.requireChoice;
     if (modalService.option.choiceValue != null) {

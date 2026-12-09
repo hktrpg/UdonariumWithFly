@@ -144,6 +144,7 @@ export class EventSystem implements Subject {
   private initializeNetworkEvent() {
     let callback = Network.instance.callback;
 
+    callback.onSessionChanging = () => this.trigger('NETWORK_SESSION_CHANGING', null);
     callback.onOpen = (peer) => {
       this.trigger('OPEN_NETWORK', { peerId: peer.peerId });
     }

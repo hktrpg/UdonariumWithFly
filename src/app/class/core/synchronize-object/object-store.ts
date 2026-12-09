@@ -1,4 +1,4 @@
-import { EventSystem } from '../system';
+import { EventSystem, Network } from '../system';
 import { setZeroTimeout } from '../system/util/zero-timeout';
 import { GameObject, ObjectContext } from './game-object';
 import { Type } from './object-factory';
@@ -21,6 +21,7 @@ export class ObjectStore {
   private garbageMap: Map<ObjectIdentifier, TimeStamp> = new Map();
 
   private queueMap: Map<ObjectIdentifier, ObjectContext> = new Map();
+  private pendingSession = -1;
   private updateInterval: number = null;
   private garbageCollectionInterval: NodeJS.Timeout = null;
   private updateCallback = () => { this.updateQueue(); }
@@ -108,6 +109,10 @@ export class ObjectStore {
     }
     if (!context) return;
 
+    if (this.pendingSession !== Network.sessionGeneration) {
+      this.queueMap.clear();
+      this.pendingSession = Network.sessionGeneration;
+    }
     if (this.queueMap.has(context.identifier)) {
       let queue = this.queueMap.get(context.identifier);
       for (let key in context) {
@@ -122,8 +127,8 @@ export class ObjectStore {
   }
 
   private updateQueue() {
-    for (const context of this.queueMap.values()) {
-      EventSystem.call('UPDATE_GAME_OBJECT', context);
+    if (this.pendingSession === Network.sessionGeneration) {
+      for (const context of this.queueMap.values()) EventSystem.call('UPDATE_GAME_OBJECT', context);
     }
     this.queueMap.clear();
     this.updateInterval = null;

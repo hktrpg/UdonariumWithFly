@@ -38,11 +38,13 @@ export const STATE_FILE_NAMES = new Set([
   'fly_jukebox.xml',
   'fly_imageTag.xml',
   'fly_audioUrls.json',
+  'fly_backupContents.json',
 ]);
 
 export type FolderBackupSlotKind = 'latest' | 'recent' | 'snap_1d' | 'snap_7d' | 'snap_30d' | 'legacy_zip';
 
 export interface FolderBackupManifest {
+  includeAudio?: boolean;
   formatVersion: number;
   savedAt: string;
   files: Record<string, string>;
@@ -187,7 +189,7 @@ export function unionManifestMedia(
  */
 export function collectReferencedMediaHashes(...texts: string[]): string[] {
   const found = new Set<string>();
-  const attrRe = /(?:pdfIdentifier|videoIdentifier|audioIdentifier|imageIdentifier|toImageIdentifier|backgroundImageIdentifier2?|currentValue)\s*[=:]\s*["']?([a-f0-9]{64})/gi;
+  const attrRe = /(?:modelIdentifier|pdfIdentifier|videoIdentifier|audioIdentifier|imageIdentifier|toImageIdentifier|backgroundImageIdentifier2?|currentValue)\s*[=:]\s*["']?([a-f0-9]{64})/gi;
   const attachedRe = /attachedImageIdentifiers\s*=\s*["']([^"']+)["']/gi;
   const typeImageRe = /type\s*=\s*["']image["'][^>]*>\s*([a-f0-9]{64})\s*</gi;
   // fly_audioLibrary.xml / fly_jukebox.xml keep ids inside JSON attributes (dataJson, tracksJson).

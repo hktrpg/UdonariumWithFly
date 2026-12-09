@@ -2,6 +2,7 @@ import { IPeerContext } from './peer-context';
 import { IRoomInfo } from './room-info';
 
 export class ConnectionCallback {
+  onSessionChanging?: () => void;
   onOpen: (peer: IPeerContext) => void;
   onClose: (peer: IPeerContext) => void;
   onConnect: (peer: IPeerContext) => void;

@@ -1,4 +1,8 @@
 import { AfterViewInit, Component, ElementRef, OnInit, ViewChild } from '@angular/core';
+import saveAs from 'file-saver';
+import { TableSelecter } from '@udonarium/table-selecter';
+import { reportEntries, renderReport, ReportEntry } from '@udonarium/session-report';
+import { ChatMessage } from '@udonarium/chat-message';
 import { ChatTab } from '@udonarium/chat-tab';
 import { ChatTabList } from '@udonarium/chat-tab-list';
 import { ObjectStore } from '@udonarium/core/synchronize-object/object-store';
@@ -78,12 +82,16 @@ export class ChatLogOutputComponent implements OnInit, AfterViewInit {
     Promise.resolve().then(() => { this.refreshPanelTitle(); this.panelService.isAbleFullScreenButton = false });
     EventSystem.register(this)
       .on('DELETE_GAME_OBJECT', 1000, event => {
+        this.dirtyReport = true;
         if (this.selectedTabs.length == 0 || !event.data.identifier) return;
         let object = ObjectStore.instance.get(event.data.identifier);
         if (!object) {
           this.selectedTabs = this.selectedTabs.filter(tab => tab && tab.identifier != event.data.identifier);
         }
         this.selectTabsApplay();
+      })
+      .on('UPDATE_GAME_OBJECT', event => {
+        if (['chat', 'chat-tab', 'chat-tab-list'].includes(event.data.aliasName)) this.dirtyReport = true;
       })
       .on('LOCALE_CHANGED', () => this.refreshPanelTitle());
     this.panelId = UUID.generateUuid();
@@ -111,6 +119,92 @@ export class ChatLogOutputComponent implements OnInit, AfterViewInit {
     Array.from(this.select.nativeElement.options).forEach(elm => {
       elm.selected = selectedTabsIdentifier.includes(elm.value);
     });
+  }
+
+  reportFrom = '';
+  reportUntil = '';
+  report: ReportEntry[] = [];
+  reportPreview = '';
+  draftError = false;
+  private draftKey = '';
+  private draft = new Map<string, ReportEntry>();
+  private collectedIds: string[] = [];
+  private dirtyReport = true;
+
+  ngDoCheck() {
+    if (this.logFormat !== 3) return;
+    const room = Network.peer?.roomId || TableSelecter.instance.viewTable?.identifier || '';
+    const key = JSON.stringify(['session-report-v1', room, Network.peer?.roomName, Network.peer?.hasPassword, Network.peer?.userId || 'local']);
+    if (key === this.draftKey) {
+      if (this.dirtyReport) {
+        const rows = this.selectedDraft();
+        if (rows.length !== this.report.length || rows.some((row, i) => row !== this.report[i])) {
+          this.report = rows;
+          this.reportPreview = '';
+        }
+        this.dirtyReport = false;
+      }
+      return;
+    }
+    this.draft.clear();
+    this.collectedIds = [];
+    this.draftKey = key;
+    this.report = [];
+    this.reportPreview = '';
+    this.draftError = false;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || '[]');
+      // The original format stored only the last collected entries.
+      const entries: ReportEntry[] = Array.isArray(saved) ? saved : saved.entries;
+      for (const entry of entries) {
+        if (entry && typeof entry.id === 'string') this.draft.set(entry.id, entry);
+      }
+      this.collectedIds = Array.isArray(saved) ? [...this.draft.keys()] : (Array.isArray(saved.selectedIds) ? saved.selectedIds : []);
+      this.report = this.selectedDraft();
+    } catch { this.draftError = true; }
+  }
+
+  private selectedDraft(): ReportEntry[] {
+    return this.visibleDraft(this.collectedIds.map(id => this.draft.get(id)));
+  }
+
+  private visibleDraft(entries: ReportEntry[]): ReportEntry[] {
+    const publicTabs = new Set(this.chatTabs.filter(tab => !tab.isPrivate && !tab.isArchived));
+    return entries.filter(entry => {
+      if (!entry || typeof entry.text !== 'string' || typeof entry.chapter !== 'string') return false;
+      const message = ObjectStore.instance.get<ChatMessage>(entry.id);
+      return message?.aliasName === 'chat' && publicTabs.has(message.parent as ChatTab) && !message.isDirect && !message.isSecret;
+    });
+  }
+
+  collectReport() {
+    const tabs = this.isAllTabs ? this.chatTabs : this.selectedTabs;
+    const entries = reportEntries(tabs, this.reportFrom ? Date.parse(this.reportFrom) : -Infinity,
+      this.reportUntil ? Date.parse(this.reportUntil) : Infinity, this.isWriteOerationLog);
+    for (const entry of entries) {
+      if (!this.draft.has(entry.id)) this.draft.set(entry.id, entry);
+    }
+    this.collectedIds = entries.map(entry => entry.id);
+    this.report = this.selectedDraft();
+    this.persistReport();
+  }
+
+  persistReport() {
+    this.reportPreview = '';
+    try {
+      localStorage.setItem(this.draftKey, JSON.stringify({ entries: [...this.draft.values()], selectedIds: this.collectedIds }));
+      this.draftError = false;
+    } catch { this.draftError = true; }
+  }
+
+  previewReport() {
+    this.report = this.visibleDraft(this.report);
+    this.reportPreview = renderReport(this.roomName, this.report);
+  }
+
+  exportReport() {
+    this.previewReport();
+    saveAs(new Blob([this.reportPreview], { type: 'text/markdown;charset=utf-8' }), this.roomName + '-report.md');
   }
 
   saveLog() {

@@ -140,6 +140,7 @@ export class ChatInputComponent implements OnInit, OnChanges, OnDestroy {
   private static readonly MAX_CHAT_IMAGE_BYTES = IMAGE_SOURCE_MAX_BYTES;
   private static readonly MAX_PENDING_ATTACHMENTS = 8;
 
+  get isPrivateTab(): boolean { return !!ObjectStore.instance.get<ChatTab>(this.chatTabidentifier)?.isPrivate; }
   get isDirect(): boolean { return this.sendTo != null && this.sendTo.length ? true : false }
   gameHelp: string|string[] = '';
 
@@ -358,6 +359,7 @@ export class ChatInputComponent implements OnInit, OnChanges, OnDestroy {
   ) { }
 
   ngOnInit(): void {
+    void DiceBot.loadCatalog().then(() => this.changeDetector.markForCheck());
     EventSystem.register(this)
       .on('MESSAGE_ADDED', event => {
         if (event.data.tabIdentifier !== this.chatTabidentifier) return;
@@ -1074,12 +1076,6 @@ export class ChatInputComponent implements OnInit, OnChanges, OnDestroy {
     }
   }
 
-  loadDiceBot(gameType: string) {
-    console.log('onChangeGameType ready');
-    DiceBot.getHelpMessage(gameType).then(help => {
-      console.log('onChangeGameType done\n' + help);
-    });
-  }
 
   showDicebotHelp() {
     DiceBot.getHelpMessage(this.gameType).then(help => {

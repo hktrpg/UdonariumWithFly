@@ -11,12 +11,13 @@ import { dirOfPackagePath, packagePathOf, resolvePackageFile } from './model-pac
 
 export type LoadedGltf = {
   THREE: typeof import('three');
+  animations?: import('three').AnimationClip[];
   scene: import('three').Object3D;
   dispose: () => void;
 };
 
 /** Load glTF / GLB with package-relative textures; caller must dispose(). */
-export async function loadGltfScene(files: File[]): Promise<LoadedGltf> {
+export async function loadGltfScene(files: File[], localOnly = false): Promise<LoadedGltf> {
   const glb = files.find(f => /\.glb$/i.test(packagePathOf(f)) || /\.glb$/i.test(f.name));
   const gltfJson = files.find(f => /\.gltf$/i.test(packagePathOf(f)) || /\.gltf$/i.test(f.name));
   if (!glb && !gltfJson) throw new Error('MODEL_NO_GLTF');
@@ -31,6 +32,7 @@ export async function loadGltfScene(files: File[]): Promise<LoadedGltf> {
   manager.setURLModifier((url) => {
     if (/^(blob:|data:)/i.test(url || '')) return url;
     const file = resolvePackageFile(files, url, baseDir);
+    if (!file && localOnly) throw new Error('MODEL_LOCAL_RESOURCE');
     if (!file) return url;
     const u = URL.createObjectURL(file);
     blobUrls.push(u);
@@ -52,6 +54,9 @@ export async function loadGltfScene(files: File[]): Promise<LoadedGltf> {
       (g) => resolve(g),
       (err) => reject(err || new Error('MODEL_INVALID_GLTF')),
     );
+  }).catch(error => {
+    for (const url of blobUrls) URL.revokeObjectURL(url);
+    throw error;
   });
 
   gltf.scene.updateMatrixWorld(true);
@@ -59,17 +64,27 @@ export async function loadGltfScene(files: File[]): Promise<LoadedGltf> {
   return {
     THREE,
     scene: gltf.scene,
+    animations: gltf.animations,
     dispose: () => {
+      const shared = new Set<{ dispose(): void }>();
+      const bitmaps = new Set<ImageBitmap>();
       gltf.scene.traverse((obj: any) => {
-        if (obj.geometry) obj.geometry.dispose?.();
+        if (obj.geometry) shared.add(obj.geometry);
         const mats = obj.material
           ? (Array.isArray(obj.material) ? obj.material : [obj.material])
           : [];
         for (const m of mats) {
-          m.map?.dispose?.();
-          m.dispose?.();
+          for (const value of Object.values(m) as any[]) {
+            if (value?.isTexture) {
+              shared.add(value);
+              if (typeof ImageBitmap !== 'undefined' && value.image instanceof ImageBitmap) bitmaps.add(value.image);
+            }
+          }
+          shared.add(m);
         }
       });
+      for (const item of shared) item.dispose();
+      for (const bitmap of bitmaps) bitmap.close();
       for (const u of blobUrls) URL.revokeObjectURL(u);
     },
   };

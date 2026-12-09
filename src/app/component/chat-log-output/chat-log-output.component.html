@@ -43,7 +43,8 @@
           {{ 'chatLog.htmlWithImages' | i18n }}
         </label>
       </div>
-      <p class="hint" [innerHTML]="'chatLog.htmlWithImagesHelp' | i18n"></p>
+      <label><input type="radio" name="{{panelId}}-log-output-format" [(ngModel)]="logFormat" [value]="3"> {{ 'session.report' | i18n }}</label>
+      <p class="hint" *ngIf="logFormat !== 3" [innerHTML]="'chatLog.htmlWithImagesHelp' | i18n"></p>
 
       <div class="radio-row">
         <span>{{ 'chatLog.time' | i18n }}</span>
@@ -69,7 +70,24 @@
       </div>
     </section>
 
-    <footer class="actions">
+    <section class="card" *ngIf="logFormat === 3">
+      <p>{{ 'session.publicOnly' | i18n }}</p>
+      <label>{{ 'session.from' | i18n }} <input type="datetime-local" [(ngModel)]="reportFrom"></label>
+      <label>{{ 'session.until' | i18n }} <input type="datetime-local" [(ngModel)]="reportUntil"></label>
+      <button type="button" (click)="collectReport()" [disabled]="isDisable || (!!reportFrom && !!reportUntil && reportUntil < reportFrom)">{{ 'session.collect' | i18n }}</button>
+      <p role="alert" *ngIf="draftError">{{ 'session.draftError' | i18n }}</p>
+      <article *ngFor="let e of report">
+        <strong>{{ e.speaker }}</strong> <time>{{ e.time | date:'short' }}</time>
+        <label>{{ 'session.chapter' | i18n }} <input [(ngModel)]="e.chapter" (ngModelChange)="persistReport()"></label>
+        <textarea [attr.aria-label]="e.speaker" [(ngModel)]="e.text" (ngModelChange)="persistReport()"></textarea>
+        <label><input type="checkbox" [(ngModel)]="e.highlight" (ngModelChange)="persistReport()">{{ 'session.highlight' | i18n }}</label>
+        <label><input type="checkbox" [(ngModel)]="e.omitted" (ngModelChange)="persistReport()">{{ 'session.omit' | i18n }}</label>
+      </article>
+      <button (click)="previewReport()" [disabled]="!report.length">{{ 'session.preview' | i18n }}</button>
+      <button (click)="exportReport()" [disabled]="!report.length">{{ 'chatLog.export' | i18n }} Markdown</button>
+      <pre *ngIf="reportPreview">{{ reportPreview }}</pre>
+    </section>
+    <footer class="actions" *ngIf="logFormat !== 3">
       <span class="actions-spacer">
         <button
           type="button"

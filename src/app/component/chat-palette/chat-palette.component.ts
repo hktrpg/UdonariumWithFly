@@ -107,6 +107,7 @@ export class ChatPaletteComponent implements OnInit, OnDestroy {
   ) { }
 
   ngOnInit() {
+    void DiceBot.loadCatalog();
     Promise.resolve().then(() => this.updatePanelTitle());
     this.chatTabidentifier = this.chatMessageService.chatTabs ? this.chatMessageService.chatTabs[0].identifier : '';
     if (this.character?.chatPalette) {

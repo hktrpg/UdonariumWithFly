@@ -44,7 +44,7 @@ export class SynchronizeTask {
     return task;
   }
 
-  private cancel() {
+  cancel() {
     if (this.timeoutTimer) this.timeoutTimer.clear();
     this.timeoutTimer = null;
     this.onsynchronize = this.onfinish = this.ontimeout = null;
@@ -54,6 +54,7 @@ export class SynchronizeTask {
     };
 
     this.requestMap.clear();
+    if (!SynchronizeTask.tasksMap.size) EventSystem.unregister(SynchronizeTask.key);
   }
 
   private initialize(requests: SynchronizeRequest[]) {
@@ -105,6 +106,7 @@ export class SynchronizeTask {
   }
 
   private onUpdate(identifier: ObjectIdentifier) {
+    this.deleteTasksMap(identifier);
     this.requestMap.delete(identifier);
     if (this.onsynchronize) this.onsynchronize(this, identifier);
     if (this.requestMap.size < 1) {
@@ -116,6 +118,7 @@ export class SynchronizeTask {
 
   private deleteTasksMap(identifier: ObjectIdentifier) {
     let tasks = SynchronizeTask.tasksMap.get(identifier);
+    if (!tasks) return;
     let index = tasks.indexOf(this);
     if (-1 < index) tasks.splice(index, 1);
     if (tasks.length < 1) SynchronizeTask.tasksMap.delete(identifier);

@@ -29,6 +29,7 @@ yarn-error.log
 .history/*
 
 # Miscellaneous
+/.angular/playwright-results/
 /.angular/cache
 .sass-cache/
 /connect.lock

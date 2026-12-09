@@ -12,9 +12,11 @@ import { ImageStorage } from '@udonarium/core/file-storage/image-storage';
 import { MimeType } from '@udonarium/core/file-storage/mime-type';
 import { DiceSymbol, DiceType } from '@udonarium/dice-symbol';
 import { GameCharacter } from '@udonarium/game-character';
+import type { GameTable } from '@udonarium/game-table';
 import { GameTableMask } from '@udonarium/game-table-mask';
 import { fitGameTableSizeToImage } from '@udonarium/game-table-fit';
-import { Network } from '@udonarium/core/system';
+import { EventSystem, Network } from '@udonarium/core/system';
+import { modelAssets } from '@udonarium/terrain-model/model-assets';
 import { ImageTag } from '@udonarium/image-tag';
 import { PresetSound, SoundEffect } from '@udonarium/sound-effect';
 import { TableSelecter } from '@udonarium/table-selecter';
@@ -51,7 +53,7 @@ const MAX_MODEL = MODEL_MAX_FILE_BYTES;
 type DropKind = NoteFileKind | 'model' | 'model-sidecar' | 'audio';
 type DropChoice =
   | 'token' | 'note' | 'card' | 'stack' | 'cardSheet' | 'terrain' | 'terrainBake' | 'mask' | 'coin' | 'library'
-  | 'tableMap' | 'tableBackground' | 'jukebox';
+  | 'tableMap' | 'tableBackground' | 'jukebox' | 'modelCharacter' | 'modelTerrain';
 
 const CLIPBOARD_EXT: Record<string, string> = {
   'image/png': 'png',
@@ -101,7 +103,7 @@ function ensureClipboardFileName(file: File): File {
 
 @Injectable({ providedIn: 'root' })
 export class TabletopFileDropService {
-  private busy = false;
+  private currentDrop?: AbortController;
 
   constructor(
     private modalService: ModalService,
@@ -139,14 +141,20 @@ export class TabletopFileDropService {
 
   /** Table drop and Ctrl+V (OS files / screenshot) share this chooser. */
   async handleDrop(files: FileList | File[], position: PointerCoordinate): Promise<void> {
-    if (this.busy || Network.GuestMode()) return;
+    if ((this.currentDrop && !this.currentDrop.signal.aborted) || Network.GuestMode()) return;
     const raw = Array.from(files || []);
-    this.busy = true;
+    const controller = this.currentDrop = new AbortController();
+    const table = TableSelecter.instance.viewTable;
+    const cancel = () => controller.abort();
+    EventSystem.register(controller)
+      .on('NETWORK_SESSION_CHANGING', cancel).on('CLOSE_NETWORK', cancel).on('OPEN_NETWORK', cancel)
+      .on('PREPARE_VIEW_TABLE_CHANGE', () => { if (TableSelecter.instance.viewTable !== table) cancel(); });
     try {
       let expanded: File[];
       try {
         expanded = await expandModelDropFiles(raw);
       } catch (err) {
+        if (controller.signal.aborted) return;
         const key = modelImportErrorI18nKey(err);
         void this.modalService.open(ConfirmationComponent, {
           title: this.i18n.t('modelImport.errorTitle'),
@@ -156,6 +164,7 @@ export class TabletopFileDropService {
         });
         return;
       }
+      if (controller.signal.aborted || TableSelecter.instance.viewTable !== table) return;
       const asModelPackage = dropLooksLikeModelPackage(expanded);
       const accepted = this.filterAccepted(expanded, asModelPackage);
       if (!accepted.length) return;
@@ -171,6 +180,7 @@ export class TabletopFileDropService {
         accepted.length,
         modelFiles.length > 0,
         pdfs.length,
+        modelFiles.some(file => /\.(glb|gltf)$/i.test(file.name)),
       );
       if (!choices.length) return;
 
@@ -193,20 +203,23 @@ export class TabletopFileDropService {
         panelWidth: '440px',
       });
 
-      if (!result || !result.choice) return;
-      const created = await this.create(
-        result.choice as DropChoice,
-        accepted,
-        images,
-        notes,
-        audios,
-        modelFiles,
-        position,
-        pdfs,
-      );
+      if (!result || !result.choice || controller.signal.aborted || TableSelecter.instance.viewTable !== table) return;
+      const isModel = ['modelCharacter', 'modelTerrain', 'terrainBake'].includes(result.choice);
+      const created = isModel
+        ? await this.createTerrainFromModel(modelFiles, position, table, controller.signal, result.choice)
+        : await this.create(
+          result.choice as DropChoice,
+          accepted,
+          images,
+          notes,
+          audios,
+          position,
+          pdfs,
+        );
       if (created) SoundEffect.play(PresetSound.cardPut);
     } finally {
-      this.busy = false;
+      EventSystem.unregister(controller);
+      if (this.currentDrop === controller) this.currentDrop = undefined;
     }
   }
 
@@ -217,6 +230,7 @@ export class TabletopFileDropService {
     totalCount: number,
     hasModelPackage: boolean,
     pdfCount = 0,
+    directModel = false,
   ): DropCreateChoice[] {
     const choices: DropCreateChoice[] = [];
     if (hasModelPackage) {
@@ -226,6 +240,11 @@ export class TabletopFileDropService {
         icon: 'view_in_ar',
         hint: this.i18n.t('dropCreate.hint.terrainBake'),
       });
+    }
+    if (directModel) {
+      for (const id of ['modelCharacter', 'modelTerrain']) {
+        choices.push({ id, label: this.i18n.t('session.' + id), icon: 'view_in_ar', hint: this.i18n.t('session.modelHint') });
+      }
     }
     if (imageCount > 0) {
       // Single image: allow replacing the current table map / background.
@@ -344,7 +363,6 @@ export class TabletopFileDropService {
     images: File[],
     notes: File[],
     audios: File[],
-    modelFiles: File[],
     position: PointerCoordinate,
     pdfs: File[] = [],
   ): Promise<boolean> {
@@ -363,8 +381,6 @@ export class TabletopFileDropService {
         return this.createCardStackFromSheet(images, pdfs, position);
       case 'terrain':
         return this.createTerrain(images, position);
-      case 'terrainBake':
-        return this.createTerrainFromModel(modelFiles.length ? modelFiles : accepted, position);
       case 'mask':
         return this.createMasks(images, position);
       case 'coin':
@@ -382,8 +398,37 @@ export class TabletopFileDropService {
     }
   }
 
-  private async createTerrainFromModel(files: File[], position: PointerCoordinate): Promise<boolean> {
+  private async createTerrainFromModel(files: File[], position: PointerCoordinate, table: GameTable, signal: AbortSignal, mode: string): Promise<boolean> {
     try {
+      if (!table) return false;
+      if (mode !== 'terrainBake') {
+        const { id, file, publish } = await modelAssets.prepare(files);
+        const name = this.baseName(files.find(f => /\.(glb|gltf)$/i.test(f.name)).name);
+        signal.throwIfAborted();
+        if (mode === 'modelTerrain') {
+          const result = await importModelAsTerrain([file], position, { singleBox: true, parentTable: table, name, signal });
+          signal.throwIfAborted();
+          result.terrain.modelIdentifier = id;
+        } else {
+          const { photoGltfFaces } = await import('@udonarium/terrain-model/photo-gltf-faces');
+          const photo = await photoGltfFaces([file], 256, { singleBox: true });
+          signal.throwIfAborted();
+          const image = await ImageStorage.instance.addAsync(photo.blobs.wallBottom);
+          signal.throwIfAborted();
+          const token = GameCharacter.create(name, 1, image.identifier);
+          token.modelIdentifier = id;
+          const { min, max } = photo.fullAabb;
+          const width = Math.max(1e-6, max[0] - min[0]);
+          token.modelHeightRatio = (max[1] - min[1]) / width;
+          token.modelDepthRatio = (max[2] - min[2]) / width;
+          token.location.x = position.x - 25;
+          token.location.y = position.y - 25;
+          token.posZ = position.z;
+          token.setLocation('table');
+        }
+        publish();
+        return true;
+      }
       const preview = await this.modalService.open(ConfirmationComponent, {
         title: this.i18n.t('modelImport.previewAskTitle'),
         text: this.i18n.t('modelImport.previewAsk'),
@@ -391,13 +436,17 @@ export class TabletopFileDropService {
         okLabel: this.i18n.t('modelImport.previewAskOk'),
         cancelLabel: this.i18n.t('modelImport.previewAskSkip'),
       });
+      signal.throwIfAborted();
+      if (TableSelecter.instance.viewTable !== table) return false;
       await importModelAsTerrain(files, position, {
+        parentTable: table, signal,
         previewBox: preview === true ? (ctx) => this.bakeCrop.previewImportBox(ctx) : undefined,
       }).then(result => {
         if (result.terrains.length > 1) {
           // Sync screen poses after Angular mounts movables; select afterward so
           // self-UPDATE while selected cannot skip the footprint layout.
           setTimeout(() => {
+            if (signal.aborted || TableSelecter.instance.viewTable !== table) return;
             const before = result.terrains.map(t => ({
               name: t.name,
               location: { ...t.location },
@@ -425,7 +474,7 @@ export class TabletopFileDropService {
       });
       return true;
     } catch (err) {
-      if (err instanceof Error && err.message === 'MODEL_IMPORT_CANCELLED') return false;
+      if (signal.aborted || (err instanceof Error && err.message === 'MODEL_IMPORT_CANCELLED')) return false;
       const key = modelImportErrorI18nKey(err);
       void this.modalService.open(ConfirmationComponent, {
         title: this.i18n.t('modelImport.errorTitle'),

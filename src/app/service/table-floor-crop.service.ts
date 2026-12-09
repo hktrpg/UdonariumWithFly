@@ -43,8 +43,9 @@ export class TableFloorCropService {
   }
 
   /** Open crop editor. Insets are stored as % on the table (reversible, re-editable). */
-  open(table: GameTable, opts?: { allowSkip?: boolean }): Promise<'apply' | 'skip' | 'cancel'> {
-    if (!table) return Promise.resolve('cancel');
+  open(table: GameTable, opts?: { allowSkip?: boolean; signal?: AbortSignal }): Promise<'apply' | 'skip' | 'cancel'> {
+    const signal = opts?.signal;
+    if (!table || signal?.aborted) return Promise.resolve('cancel');
     const image = ImageStorage.instance.get(table.imageIdentifier);
     if (!image?.url || image.isEmpty) return Promise.resolve('cancel');
 
@@ -70,10 +71,12 @@ export class TableFloorCropService {
 
     return new Promise(resolve => {
       const component = this.panelService.open(TableFloorCropComponent, option);
+      const abort = () => component.cancel();
       let done = false;
       const settle = (result: 'apply' | 'skip' | 'cancel') => {
         if (done) return;
         done = true;
+        signal?.removeEventListener('abort', abort);
         this.clearLivePreview(id);
         resolve(result);
       };
@@ -82,9 +85,11 @@ export class TableFloorCropService {
         imageUrl: image.url,
         insets: stored,
         allowSkip: !!opts?.allowSkip,
-        livePreview: (insets) => this.setLivePreview(id, insets),
+        livePreview: insets => { if (!done && !signal?.aborted) this.setLivePreview(id, insets); },
         settle,
       });
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) abort();
     });
   }
 

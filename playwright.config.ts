@@ -9,6 +9,7 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './e2e',
+  outputDir: '.angular/playwright-results',
   timeout: 60_000,
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
@@ -16,15 +17,15 @@ export default defineConfig({
   workers: 1,
   reporter: 'list',
   use: {
-    baseURL: 'https://127.0.0.1:4200',
+    baseURL: 'http://127.0.0.1:4276',
     ignoreHTTPSErrors: true,
-    trace: 'on-first-retry',
+    trace: 'retain-on-failure',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: 'node scripts/write-git-version.mjs && npx ng serve --ssl --host 127.0.0.1 --port 4200',
-    url: 'https://127.0.0.1:4200',
-    reuseExistingServer: !process.env.CI,
+    command: 'node scripts/write-git-version.mjs && npx ng serve --configuration multiplayer --host 127.0.0.1 --port 4276',
+    url: 'http://127.0.0.1:4276',
+    reuseExistingServer: false,
     ignoreHTTPSErrors: true,
     timeout: 180_000,
   },

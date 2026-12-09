@@ -172,7 +172,7 @@ async function appendStreetscapeFeaturesToTable(
     });
     try {
       if (opts.replaceMatching) {
-        const replacedName = removeTerrainsNamedOnTable(table, feature.id);
+        const previous = matchingTerrains(table, feature.id);
         const files = await load.openFeature(feature.id, opts.signal);
         const center = featureCenterTablePx(feature, pack, scale);
         let colorTint: { r: number; g: number; b: number } | undefined;
@@ -185,19 +185,22 @@ async function appendStreetscapeFeaturesToTable(
           }
         }
         const result = await importModel(files, { x: center.x, y: center.y, z: 0 }, {
-          name: replacedName || feature.id,
+          name: previous[0]?.name || feature.id,
           fitGrid: quality.fitGrid,
           bakeSize: quality.bakeMaxEdgePx,
           mmPerGrid: scale.mmPerGrid,
           metersPerGrid: scale.metersPerGrid,
           metersPerGridY: scale.metersPerGridY,
           sizeMeters: feature.sizeMeters,
+          signal: opts.signal,
           parentTable: table,
           yawDeg: feature.yawDeg,
           colorTint,
           locked: true,
           lockAspectRatio: true,
         });
+        throwIfAborted(opts.signal);
+        for (const terrain of previous) terrain.destroy();
         terrains.push(...result.terrains);
         warnings.push(...(result.warnings || []));
         imported += 1;
@@ -227,6 +230,7 @@ async function appendStreetscapeFeaturesToTable(
         metersPerGrid: scale.metersPerGrid,
         metersPerGridY: scale.metersPerGridY,
         sizeMeters: feature.sizeMeters,
+        signal: opts.signal,
         parentTable: table,
         yawDeg: feature.yawDeg,
         colorTint,
@@ -265,12 +269,7 @@ async function appendStreetscapeFeaturesToTable(
 }
 
 function tableHasTerrainNamed(table: GameTable, featureId: string): boolean {
-  if (!featureId || !table) return false;
-  for (const t of ObjectStore.instance.getObjects(Terrain)) {
-    if (!streetscapeTerrainNameMatches(t.name, featureId)) continue;
-    if (t.tableIdentifier === table.identifier || t.hasPlacement(table.identifier)) return true;
-  }
-  return false;
+  return matchingTerrains(table, featureId).length > 0;
 }
 
 /** Exact name, or Open3Dhk GLTF0↔GLTF product-letter variant (`…C0` ↔ `…A0`). */
@@ -289,16 +288,16 @@ export function streetscapeTerrainNameMatches(terrainName: string, featureId: st
  * @returns the removed terrain's name (prefer exact / first match) for re-import naming.
  */
 export function removeTerrainsNamedOnTable(table: GameTable, featureId: string): string | null {
-  if (!featureId || !table) return null;
-  let keptName: string | null = null;
-  for (const t of ObjectStore.instance.getObjects(Terrain)) {
-    if (!streetscapeTerrainNameMatches(t.name, featureId)) continue;
-    if (t.tableIdentifier === table.identifier || t.hasPlacement(table.identifier)) {
-      if (!keptName) keptName = t.name || featureId;
-      t.destroy();
-    }
-  }
-  return keptName;
+  const previous = matchingTerrains(table, featureId);
+  for (const terrain of previous) terrain.destroy();
+  return previous[0]?.name || null;
+}
+
+function matchingTerrains(table: GameTable, featureId: string): Terrain[] {
+  if (!featureId || !table) return [];
+  return ObjectStore.instance.getObjects(Terrain).filter(t =>
+    streetscapeTerrainNameMatches(t.name, featureId) &&
+    (t.tableIdentifier === table.identifier || t.hasPlacement(table.identifier)));
 }
 
 export async function generateStreetscapeFromLoad(
@@ -320,6 +319,7 @@ export async function generateStreetscapeFromLoad(
 
   let table: GameTable | null = null;
   try {
+    throwIfAborted(opts.signal);
     table = new GameTable();
     table.name = pack.title || 'Streetscape';
     table.playerCanView = true;
@@ -336,12 +336,12 @@ export async function generateStreetscapeFromLoad(
     let floorBlob: Blob | null = null;
     try {
       floorBlob = await load.openFloor(opts.signal);
-      await applyFloorBlob(table, floorBlob, opts.addFloorImage);
+      await applyFloorBlob(table, floorBlob, opts.addFloorImage, opts.signal);
     } catch (err) {
       if (isStreetscapeAbort(err)) throw err;
       warnings.push(err instanceof Error ? err.message : String(err));
       floorBlob = composeStreetscapeFloor(pack, scale, selected);
-      await applyFloorBlob(table, floorBlob, opts.addFloorImage);
+      await applyFloorBlob(table, floorBlob, opts.addFloorImage, opts.signal);
     }
 
     // Map first — let the host crop / inspect the aerial before 3D models.
@@ -390,6 +390,7 @@ export async function generateStreetscapeFromLoad(
           metersPerGrid: scale.metersPerGrid,
           metersPerGridY: scale.metersPerGridY,
           sizeMeters: feature.sizeMeters,
+          signal: opts.signal,
           parentTable: table,
           yawDeg: feature.yawDeg,
           colorTint,
@@ -480,10 +481,12 @@ async function applyFloorBlob(
   table: GameTable,
   blob: Blob,
   addFloorImage?: (blob: Blob) => Promise<string>,
+  signal?: AbortSignal,
 ): Promise<void> {
   const id = addFloorImage
     ? await addFloorImage(blob)
     : (await ImageStorage.instance.addAsync(blob)).identifier;
+  throwIfAborted(signal);
   table.imageIdentifier = id;
 }
 

@@ -217,3 +217,5 @@
   align-items: center;
   gap: 6px;
 }
+
+.backup-details pre { max-height: 9rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

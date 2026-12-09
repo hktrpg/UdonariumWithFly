@@ -1,3 +1,5 @@
+import { modelAssets } from '@udonarium/terrain-model/model-assets';
+import { referencedModels } from '@udonarium/terrain-model/direct-model-package';
 import { Injectable, NgZone } from '@angular/core';
 
 import { ChatTabList } from '@udonarium/chat-tab-list';
@@ -14,7 +16,7 @@ import { MimeType } from '@udonarium/core/file-storage/mime-type';
 import { GameObject } from '@udonarium/core/synchronize-object/game-object';
 import { ObjectStore } from '@udonarium/core/synchronize-object/object-store';
 import { PromiseQueue } from '@udonarium/core/system/util/promise-queue';
-import { EventSystem } from '@udonarium/core/system';
+import { EventSystem, Network } from '@udonarium/core/system';
 import { XmlUtil } from '@udonarium/core/system/util/xml-util';
 import { DataSummarySetting } from '@udonarium/data-summary-setting';
 import { DiceRollTableList } from '@udonarium/dice-roll-table-list';
@@ -59,6 +61,7 @@ import {
   toPackedMediaFile,
   toPackedAudioFile,
   toPackedVideoFile,
+  collectReferencedMediaHashes,
   computeStateFingerprint,
   sha256Hex,
   unionManifestMedia,
@@ -68,6 +71,19 @@ import { remapImageIdentifiers as remapXmlImageIds, remapIdsInJson as remapJsonI
 import { reparentOrphanTableFx } from './tabletop-orphan-fx.util';
 
 type UpdateCallback = (percent: number) => void;
+
+interface BackupInventory {
+  files: string[];
+  audioFiles: string[];
+  audioLinks: number;
+  audioNames: string[];
+  linkNames: string[];
+  missing: string[];
+  missingAudio: number;
+  excludedAudio: number;
+}
+
+export interface RoomBackupSnapshot { files: File[]; includeAudio: boolean; }
 
 export type SaveIncludeAudioAskContext = 'zip' | 'folder';
 
@@ -184,12 +200,25 @@ export class SaveDataService {
    * Folder bind asks this before the directory picker and writes the choice as the local default;
    * ZIP uses remember checkbox.
    */
-  async askIncludeAudio(context: SaveIncludeAudioAskContext): Promise<boolean | null> {
+  async askIncludeAudio(context: SaveIncludeAudioAskContext, snapshot?: File[], notice = ''): Promise<boolean | null> {
     if (!ModalService.defaultParentViewContainerRef) {
       return this.getIncludeAudio();
     }
     await this.ensureIncludeAudioLoaded();
     const preset = this.includeAudioCache;
+    const files = snapshot ?? await SaveDataService.queue.add(() => this.buildRoomFiles(true));
+    const inventory = await this.inventory(files);
+    const summary = this.i18n.t('session.backupSummary', {
+      files: inventory.files.length, packed: inventory.audioFiles.length, links: inventory.audioLinks,
+      missing: inventory.missing.length, excluded: inventory.audioFiles.length + inventory.audioLinks + inventory.missingAudio,
+    });
+    const excluded = this.withoutAudio(inventory);
+    const groups = (data: BackupInventory) => [
+      { label: this.i18n.t('session.packed'), items: data.files },
+      { label: this.i18n.t('session.links'), items: data.linkNames },
+      { label: this.i18n.t('session.unavailable'), items: data.missing },
+      { label: this.i18n.t('session.excluded'), items: data.excludedAudio ? inventory.audioNames : [] },
+    ].filter(group => group.items.length);
     const folderHelpSections = context === 'folder' ? [
       {
         title: this.i18n.t('save.includeAudio.helpFolder.include.title'),
@@ -213,9 +242,10 @@ export class SaveDataService {
     ] : [];
     const result = await this.modalService.open<{ choice: string; remember: boolean } | false>(ConfirmationComponent, {
       title: this.i18n.t('save.includeAudio.title'),
-      text: this.i18n.t(context === 'folder' ? 'save.includeAudio.textFolder' : 'save.includeAudio.textZip'),
+      text: [notice, this.i18n.t(context === 'folder' ? 'save.includeAudio.textFolder' : 'save.includeAudio.textZip'), summary].filter(Boolean).join('\n'),
       help: context === 'folder' ? '' : this.i18n.t('save.includeAudio.helpZip'),
       helpSections: folderHelpSections,
+      choiceDetails: { include: groups(inventory), exclude: groups(excluded) },
       materialIcon: 'library_music',
       type: ConfirmationType.OK_CANCEL,
       okLabel: this.i18n.t('confirm.ok'),
@@ -241,9 +271,46 @@ export class SaveDataService {
     return include;
   }
 
+  /** The preview and final download share the same snapshot, including when the room changes while choosing. */
+  async saveRoomWithPreview(name: string, progress?: UpdateCallback): Promise<void> {
+    const snapshot = await this.previewRoom('zip');
+    if (snapshot) await this.downloadSnapshot(snapshot.files, name, progress);
+  }
+
+  async previewRoom(context: SaveIncludeAudioAskContext, notice = ''): Promise<RoomBackupSnapshot | null> {
+    const session = Network.sessionGeneration;
+    const captured = await SaveDataService.queue.add(() => this.buildRoomFiles(true));
+    if (Network.sessionGeneration !== session) return null;
+    const include = await this.askIncludeAudio(context, captured, notice);
+    if (include == null || Network.sessionGeneration !== session) return null;
+    let files = captured;
+    if (!include) {
+      const inventory = await this.inventory(files);
+      const skip = new Set([...inventory.audioFiles, 'fly_audioUrls.json', 'fly_backupContents.json']);
+      files = files.filter(file => !skip.has(file.name));
+      files.push(this.inventoryFile(this.withoutAudio(inventory)));
+    }
+    return session === Network.sessionGeneration ? { files, includeAudio: include } : null;
+  }
+
+  private withoutAudio(inventory: BackupInventory): BackupInventory {
+    const skip = new Set([...inventory.audioFiles, 'fly_audioUrls.json']);
+    return { ...inventory, files: inventory.files.filter(name => !skip.has(name)), audioFiles: [], audioLinks: 0,
+      audioNames: [], linkNames: inventory.linkNames.filter(name => !name.startsWith('audio/')),
+      missing: inventory.missing.filter(id => !id.startsWith('audio/')), missingAudio: 0,
+      excludedAudio: inventory.audioNames.length };
+  }
+
+  private inventoryFile(contents: BackupInventory): File {
+    return new File([JSON.stringify(contents)], 'fly_backupContents.json', { type: 'application/json' });
+  }
+
+  private async inventory(files: File[]): Promise<BackupInventory> {
+    return JSON.parse(await files.find(file => file.name === 'fly_backupContents.json')!.text());
+  }
+
   saveRoomAsync(fileName?: string, updateCallback?: UpdateCallback, includeAudio?: boolean): Promise<void> {
     const name = fileName ?? this.i18n.t('save.roomFilePrefix');
-    this.chatMessageService.sendOperationLog(this.i18n.t('save.roomDownloaded', { file: name }));
     return SaveDataService.queue.add((resolve, reject) => resolve(this._saveRoomAsync(name, updateCallback, includeAudio)));
   }
 
@@ -262,10 +329,12 @@ export class SaveDataService {
         data: string;
       };
     },
-    includeAudio?: boolean
+    includeAudio?: boolean,
+    snapshot?: RoomBackupSnapshot,
+    canCommit?: () => boolean
   ): Promise<void> {
     return SaveDataService.queue.add((resolve, reject) =>
-      resolve(this._saveRoomToDirectoryAsync(dirHandle, roomId, displayName, updateCallback, auth, includeAudio))
+      resolve(this._saveRoomToDirectoryAsync(dirHandle, roomId, displayName, updateCallback, auth, includeAudio, snapshot, canCommit))
     );
   }
 
@@ -288,6 +357,7 @@ export class SaveDataService {
   private async buildRoomFilesCore(includeAudio = true): Promise<File[]> {
     let files: File[] = [];
     let roomXml = this.convertToXml(new Room());
+    const models = this.snapshotModels(roomXml);
     let chatXml = this.convertToXml(ChatTabList.instance);
     let diceRollTableXml = this.convertToXml(DiceRollTableList.instance);
     let cutInXml = this.convertToXml(CutInList.instance);
@@ -301,14 +371,15 @@ export class SaveDataService {
     const jukebox = Jukebox.instance;
     let jukeboxXml = jukebox ? this.convertToXml(jukebox) : '';
 
+    const inventory: BackupInventory = { files: [], audioFiles: [], audioLinks: 0, audioNames: [], linkNames: [], missingAudio: 0, missing: [], excludedAudio: 0 };
     let images: ImageFile[] = [];
-    images = images.concat(this.searchImageFiles(roomXml));
-    images = images.concat(this.searchImageFiles(chatXml));
-    images = images.concat(this.searchImageFiles(cutInXml));
-    images = images.concat(this.searchImageFiles(scenePresetXml));
+    images = images.concat(this.searchImageFiles(roomXml, inventory.missing));
+    images = images.concat(this.searchImageFiles(chatXml, inventory.missing));
+    images = images.concat(this.searchImageFiles(cutInXml, inventory.missing));
+    images = images.concat(this.searchImageFiles(scenePresetXml, inventory.missing));
     images = images.concat(this.collectStorageImages());
 
-    const { imageFiles, idRemap } = await this.packImagesForZip(images);
+    const { imageFiles, idRemap } = await this.packImagesForZip(images, inventory.missing);
     if (idRemap.size) {
       roomXml = this.remapImageIdentifiers(roomXml, idRemap);
       chatXml = this.remapImageIdentifiers(chatXml, idRemap);
@@ -337,24 +408,28 @@ export class SaveDataService {
     if (idRemap.size) imageTagXml = this.remapImageIdentifiers(imageTagXml, idRemap);
     files.push(new File([imageTagXml], 'fly_imageTag.xml', { type: 'text/plain' }));
 
-    // User-uploaded BGM / SE (preset asset sounds are isHidden and omitted).
-    if (includeAudio) {
-      const urlAudioManifest: { identifier: string; name: string; url: string }[] = [];
-      for (const audio of AudioStorage.instance.audios) {
-        if (audio.isHidden) continue;
-        if (audio.state === AudioState.COMPLETE && audio.blob) {
-          files.push(toPackedAudioFile(audio.blob, audio.identifier));
-        } else if (audio.state === AudioState.URL && StringUtil.validUrl(audio.url)) {
-          urlAudioManifest.push({
-            identifier: audio.identifier,
-            name: audio.name,
-            url: audio.url
-          });
-        }
+    await this.packModels(models, files, inventory.missing);
+    const urls = [];
+    for (const audio of AudioStorage.instance.audios) {
+      if (audio.isHidden) continue;
+      if (includeAudio) inventory.audioNames.push(audio.name || audio.identifier);
+      if (!includeAudio) { inventory.excludedAudio++; continue; }
+      if (audio.state === AudioState.COMPLETE && audio.blob) {
+        const file = toPackedAudioFile(audio.blob, audio.identifier);
+        files.push(file);
+        inventory.audioFiles.push(file.name);
+      } else if (audio.state === AudioState.URL && StringUtil.validUrl(audio.url)) {
+        inventory.linkNames.push('audio/' + (audio.name || audio.identifier));
+        urls.push({ identifier: audio.identifier, name: audio.name, url: audio.url });
+      } else {
+        inventory.missingAudio++;
+        inventory.missing.push('audio/' + audio.identifier);
       }
-      if (urlAudioManifest.length > 0) {
-        files.push(new File([JSON.stringify(urlAudioManifest)], 'fly_audioUrls.json', { type: 'application/json' }));
-      }
+    }
+    inventory.audioLinks = urls.length;
+    if (urls.length) files.push(new File([JSON.stringify(urls)], 'fly_audioUrls.json', { type: 'application/json' }));
+    for (const image of images) {
+      if (image?.state === ImageState.URL && /^https?:\/\//i.test(image.url)) inventory.linkNames.push('image/' + image.identifier);
     }
 
     // PDFs attached to notes (referenced by pdfIdentifier in room XML).
@@ -368,7 +443,7 @@ export class SaveDataService {
       const pdf = PdfStorage.instance.get(id);
       if (pdf && pdf.state === PdfState.COMPLETE && pdf.blob) {
         files.push(toPackedMediaFile(pdf.blob, pdf.identifier, 'pdf', 'application/pdf'));
-      }
+      } else inventory.missing.push('pdf/' + id);
     }
 
     // Videos attached to notes.
@@ -382,9 +457,30 @@ export class SaveDataService {
       const video = VideoStorage.instance.get(id);
       if (video && video.state === VideoState.COMPLETE && video.blob) {
         files.push(toPackedVideoFile(video.blob, video.identifier));
-      }
+      } else inventory.missing.push('video/' + id);
     }
+    inventory.linkNames = [...new Set(inventory.linkNames)];
+    inventory.files = files.map(file => file.name);
+    inventory.missing = [...new Set(inventory.missing)];
+    files.push(this.inventoryFile(inventory));
     return files;
+  }
+
+  private snapshotModels(xml: string): Map<string, File | undefined> {
+    return new Map(referencedModels(xml).map(id => [id, modelAssets.get(id)]));
+  }
+
+  private async packModels(models: Map<string, File | undefined>, files: File[], missing?: string[]): Promise<void> {
+    const ids = [...models.keys()].filter(id => !models.get(id));
+    for (const id of ids) {
+      if (!modelAssets.get(id)) await FolderMediaHydrator.instance.hydrateModel(id);
+    }
+    await modelAssets.fetchForBackup(ids);
+    for (const [id, captured] of models) {
+      const file = captured ?? modelAssets.get(id);
+      if (file) files.push(file);
+      else missing?.push('model/' + id);
+    }
   }
 
   /** Flush live poses and reparent orphan table FX before Room XML. */
@@ -434,8 +530,13 @@ export class SaveDataService {
     fileName = fileName ?? this.i18n.t('save.roomFilePrefix');
     const packAudio = includeAudio != null ? includeAudio : await this.getIncludeAudio();
     const files = await this.buildRoomFiles(packAudio);
+    await this.downloadSnapshot(files, fileName, updateCallback);
+  }
+
+  private async downloadSnapshot(files: File[], name: string, progress?: UpdateCallback): Promise<void> {
     this.notifyRoomSaveIssuesIfNeeded(true);
-    return this.saveAsync(files, this.appendTimestamp(fileName), updateCallback);
+    await this.saveAsync(files, this.appendTimestamp(name), progress);
+    this.chatMessageService.sendOperationLog(this.i18n.t('save.roomDownloaded', { file: name }));
   }
 
   private async _saveRoomToDirectoryAsync(
@@ -453,10 +554,13 @@ export class SaveDataService {
         data: string;
       };
     },
-    includeAudio?: boolean
+    includeAudio?: boolean,
+    snapshot?: RoomBackupSnapshot,
+    canCommit?: () => boolean
   ): Promise<void> {
-    const packAudio = includeAudio != null ? includeAudio : await this.getIncludeAudio();
-    const files = await this.buildRoomFiles(packAudio);
+    const packAudio = snapshot?.includeAudio ?? includeAudio ?? await this.getIncludeAudio();
+    const files = snapshot?.files ?? await this.buildRoomFiles(packAudio);
+    if (canCommit && !canCommit()) throw new DOMException('Backup target changed', 'AbortError');
     // Folder / auto-backup: log only — avoid modal spam on periodic writes.
     this.notifyRoomSaveIssuesIfNeeded(false);
     await this.writeRoomFolderLayout(dirHandle, roomId, displayName, files, auth, packAudio, updateCallback);
@@ -527,8 +631,13 @@ export class SaveDataService {
     }
 
     const fileFingerprints: Record<string, string> = {};
+    const referenced = new Set<string>();
+    const decoder = new TextDecoder();
     for (const file of stateFiles) {
       const buf = await file.arrayBuffer();
+      if (file.name !== 'fly_backupContents.json') {
+        for (const hash of collectReferencedMediaHashes(decoder.decode(buf))) referenced.add(hash);
+      }
       fileFingerprints[file.name] = await sha256Hex(buf);
     }
     const stateFingerprint = await computeStateFingerprint(fileFingerprints);
@@ -557,8 +666,10 @@ export class SaveDataService {
       files: fileFingerprints,
       stateFingerprint,
       stateZip: STATE_ZIP_FILE,
-      // Never drop previously written media — incomplete in-memory packs must not orphan disk blobs.
-      media: unionManifestMedia(previousMedia, mediaEntries),
+      includeAudio,
+      // Keep available disk copies of current references. Older slots retain their own manifests and blobs.
+      media: unionManifestMedia(previousMedia.filter(item => referenced.has(item.hash)
+        && (includeAudio || !MimeType.isAudioFile({ name: item.name }))), mediaEntries),
     };
     await archiver.writeBlobToDirectory(
       latestDir,
@@ -665,10 +776,12 @@ export class SaveDataService {
   private async _saveGameObjectAsync(gameObject: GameObject, fileName: string = 'fly_xml_data', updateCallback?: UpdateCallback): Promise<void> {
     let files: File[] = [];
     let xml: string = this.convertToXml(gameObject);
+    const models = this.snapshotModels(xml);
     const images = this.searchImageFiles(xml);
     const { imageFiles, idRemap } = await this.packImagesForZip(images);
     if (idRemap.size) xml = this.remapImageIdentifiers(xml, idRemap);
 
+    await this.packModels(models, files);
     files.push(new File([xml], 'fly_data.xml', { type: 'text/plain' }));
     files.push(...imageFiles);
     let imageTagXml = this.convertToXml(ImageTagList.create(images));
@@ -680,10 +793,12 @@ export class SaveDataService {
   private async _saveGameObjectsAsync(gameObjects: GameObject[], fileName: string, updateCallback?: UpdateCallback): Promise<void> {
     let files: File[] = [];
     let xml = this.convertObjectsToGroupXml(gameObjects);
+    const models = this.snapshotModels(xml);
     const images = this.searchImageFiles(xml);
     const { imageFiles, idRemap } = await this.packImagesForZip(images);
     if (idRemap.size) xml = this.remapImageIdentifiers(xml, idRemap);
 
+    await this.packModels(models, files);
     files.push(new File([xml], 'fly_data.xml', { type: 'text/plain' }));
     files.push(...imageFiles);
     let imageTagXml = this.convertToXml(ImageTagList.create(images));
@@ -703,7 +818,7 @@ export class SaveDataService {
    * Asset URLs (./assets/...) have no blob until fetched; after packing, identifiers
    * become content hashes so ZIP reload matches ImageStorage.addAsync.
    */
-  private async packImagesForZip(images: ImageFile[]): Promise<{ imageFiles: File[]; idRemap: Map<string, string> }> {
+  private async packImagesForZip(images: ImageFile[], missing?: string[]): Promise<{ imageFiles: File[]; idRemap: Map<string, string> }> {
     const imageFiles: File[] = [];
     const idRemap = new Map<string, string>();
     const packedIds = new Set<string>();
@@ -721,7 +836,7 @@ export class SaveDataService {
         continue;
       }
 
-      if (image.state !== ImageState.URL || !image.url) continue;
+      if (image.state !== ImageState.URL || !image.url) { missing?.push('image/' + image.identifier); continue; }
       // Remote absolute URLs stay as references (no blob in ZIP).
       if (/^https?:\/\//i.test(image.url)) continue;
 
@@ -761,6 +876,7 @@ export class SaveDataService {
         packedIds.add(materialized.identifier);
         imageFiles.push(file);
       } catch (e) {
+        missing?.push('image/' + image.identifier);
         console.warn(`Failed to pack asset image ${image.identifier} (${image.url})`, e);
       }
     }
@@ -793,7 +909,7 @@ export class SaveDataService {
     return xmlDeclaration + '\n' + Beautify.xml(gameObject.toXml(), 2);
   }
 
-  private searchImageFiles(xml: string): ImageFile[] {
+  private searchImageFiles(xml: string, missing?: string[]): ImageFile[] {
     let xmlElement: Element = XmlUtil.xml2element(xml);
     let files: ImageFile[] = [];
     if (!xmlElement) return files;
@@ -838,7 +954,7 @@ export class SaveDataService {
       //}
       if (image) {
         files.push(image);
-      }
+      } else if (/^[a-f0-9]{64}$/i.test(identifier)) missing?.push('image/' + identifier);
     }
     return files;
   }

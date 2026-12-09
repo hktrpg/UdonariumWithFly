@@ -15,7 +15,7 @@ export function outboundEventPriority(data: any): number {
 /** Best (lowest) priority in a Network.send / SkyWay enqueue batch. */
 export function outboundBatchPriority(data: any): number {
   if (!Array.isArray(data)) return outboundEventPriority(data);
-  let best = 50;
+  let best = data.length ? Infinity : 50;
   for (const item of data) best = Math.min(best, outboundEventPriority(item));
   return best;
 }
@@ -23,4 +23,11 @@ export function outboundBatchPriority(data: any): number {
 /** Real-time tabletop sync — always drain before bulk file chunks. */
 export function isHighPriorityOutbound(data: any): boolean {
   return outboundBatchPriority(data) < 10;
+}
+
+/** Preserve ordering within each traffic class and keep bulk bytes off the interactive lane. */
+export function outboundBatches(events: any[]): any[][] {
+  const interactive = events.filter(isHighPriorityOutbound);
+  const other = events.filter(event => !isHighPriorityOutbound(event));
+  return [interactive, other].filter(batch => batch.length > 0);
 }

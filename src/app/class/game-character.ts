@@ -1,4 +1,5 @@
 import { ChatPalette } from './chat-palette';
+import { modelAssets } from './terrain-model/model-assets';
 import { SyncObject, SyncVar } from './core/synchronize-object/decorator';
 import { DataElement } from './data-element';
 import { TabletopObject, TablePlacementPose } from './tabletop-object';
@@ -20,6 +21,14 @@ export class GameCharacter extends TabletopObject {
     this.isAltitudeIndicate = true;
   }
 
+  onStoreRemoved() {
+    super.onStoreRemoved();
+    modelAssets.releaseUnused(this.modelIdentifier);
+  }
+
+  @SyncVar() modelIdentifier = '';
+  @SyncVar() modelHeightRatio = 1;
+  @SyncVar() modelDepthRatio = 1;
   @SyncVar() rotate: number = 0;
   @SyncVar() roll: number = 0;
   /**

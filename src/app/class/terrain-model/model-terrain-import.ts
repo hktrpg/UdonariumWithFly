@@ -1,3 +1,4 @@
+import { ObjectStore } from '@udonarium/core/synchronize-object/object-store';
 import { ImageStorage } from '@udonarium/core/file-storage/image-storage';
 import { GameTable } from '@udonarium/game-table';
 import { ImageTag } from '@udonarium/image-tag';
@@ -41,6 +42,8 @@ export type BakeBoxPreviewResult =
   | { action: 'abort' };
 
 export type ImportModelAsTerrainOptions = {
+  signal?: AbortSignal;
+  singleBox?: boolean;
   mmPerGrid?: number;
   bakeSize?: number;
   /** Override display name; default from primary file. */
@@ -118,7 +121,8 @@ export async function importModelAsTerrain(
     }
   }
 
-  const baked = await bakeModelBoxes(files, opts.bakeSize, opts.colorTint);
+  opts.signal?.throwIfAborted();
+  const baked = await bakeModelBoxes(files, opts.bakeSize, opts.colorTint, opts.singleBox);
   const mm = opts.mmPerGrid ?? MODEL_MM_PER_GRID_DEFAULT;
   const fitGrid = opts.fitGrid !== false;
   const gridPerWorld = (!fitGrid && opts.metersPerGrid)
@@ -154,51 +158,62 @@ export async function importModelAsTerrain(
     boxes: baked.boxes.map((b, i) => ({ i, ...footprintBoxSummary(b.aabb, baked.fullAabb) })),
   });
 
-  for (let i = 0; i < baked.boxes.length; i++) {
-    const box = baked.boxes[i];
-    const autoFaces = await autoPerFaceInsets(box.blobs);
-    const terrain = await createTerrainBox(box, autoFaces, {
-      baseName,
-      index: i,
-      total: baked.boxes.length,
-      height,
-      gridPerWorld,
-      fullAabb: baked.fullAabb,
-      center: position,
-      modelW,
-      modelD,
-      cropNow: false,
-      bakeGroupId,
-      locked: !!opts.locked,
-      lockAspectRatio: !!opts.lockAspectRatio,
-    });
-    viewTable.appendChild(terrain);
-    // Re-assert after appendChild — some tabletop paths reset lock on place.
-    if (opts.locked || opts.lockAspectRatio) {
-      terrain.mutateAppearance(() => {
-        if (opts.locked) terrain.isLocked = true;
-        if (opts.lockAspectRatio) terrain.lockAspectRatio = true;
-      });
-    }
-    terrains.push(terrain);
-
-    if (opts.previewBox) {
-      const result = await opts.previewBox({
-        blobs: box.blobs,
-        faces: autoFaces,
+  try {
+    for (let i = 0; i < baked.boxes.length; i++) {
+      const box = baked.boxes[i];
+      const autoFaces = await autoPerFaceInsets(box.blobs);
+      const terrain = await createTerrainBox(box, autoFaces, {
+        signal: opts.signal,
+        baseName,
         index: i,
         total: baked.boxes.length,
-        name: baked.boxes.length > 1 ? `${baseName} ${i + 1}` : baseName,
-        terrain,
+        height,
+        gridPerWorld,
+        fullAabb: baked.fullAabb,
+        center: position,
+        modelW,
+        modelD,
+        cropNow: false,
+        bakeGroupId,
+        locked: !!opts.locked,
+        lockAspectRatio: !!opts.lockAspectRatio,
       });
-      if (result.action === 'abort') {
-        terrain.destroy();
-        terrains.pop();
-        break;
+      terrains.push(terrain);
+      opts.signal?.throwIfAborted();
+      viewTable.appendChild(terrain);
+      // Re-assert after appendChild — some tabletop paths reset lock on place.
+      if (opts.locked || opts.lockAspectRatio) {
+        terrain.mutateAppearance(() => {
+          if (opts.locked) terrain.isLocked = true;
+          if (opts.lockAspectRatio) terrain.lockAspectRatio = true;
+        });
       }
-      const faces = result.action === 'confirm' ? result.faces : autoFaces;
-      await applyBakeCropToTerrain(terrain, faces);
+
+      if (opts.previewBox) {
+        const result = await opts.previewBox({
+          blobs: box.blobs,
+          faces: autoFaces,
+          index: i,
+          total: baked.boxes.length,
+          name: baked.boxes.length > 1 ? `${baseName} ${i + 1}` : baseName,
+          terrain,
+        });
+        opts.signal?.throwIfAborted();
+        if (result.action === 'abort') {
+          terrain.destroy();
+          terrains.pop();
+          break;
+        }
+        const faces = result.action === 'confirm' ? result.faces : autoFaces;
+        await applyBakeCropToTerrain(terrain, faces);
+      }
     }
+    opts.signal?.throwIfAborted();
+  } catch (err) {
+    for (const terrain of terrains) {
+      if (ObjectStore.instance.get(terrain.identifier) === terrain) terrain.destroy();
+    }
+    throw err;
   }
 
   if (!terrains.length) throw new Error('MODEL_IMPORT_CANCELLED');
@@ -245,6 +260,7 @@ async function createTerrainBox(
   box: BakedBox,
   faces: PerFaceInsets,
   layout: {
+    signal?: AbortSignal;
     baseName: string;
     index: number;
     total: number;
@@ -273,6 +289,7 @@ async function createTerrainBox(
   const boxD = Math.max(TERRAIN_SIZE_MIN, (box.aabb.max[2] - box.aabb.min[2]) * layout.gridPerWorld);
   const name = layout.total > 1 ? `${layout.baseName} ${layout.index + 1}` : layout.baseName;
 
+  layout.signal?.throwIfAborted();
   const terrain = Terrain.create(name, boxW, boxD, layout.height, wallId, floorId);
   terrain.mutateAppearance(() => {
     terrain.mirrorWallTop = false;
@@ -372,9 +389,10 @@ async function bakeModelBoxes(
   files: File[],
   bakeSize?: number,
   colorTint?: { r: number; g: number; b: number },
+  singleBox = false,
 ): Promise<{ boxes: BakedBox[]; fullAabb: MeshAabb; warnings: string[] }> {
   if (files.some(f => isExt(f, /\.glb$/i) || isExt(f, /\.gltf$/i) || isExt(f, /\.fbx$/i))) {
-    const photo = await photoGltfFaces(files, bakeSize ?? MODEL_PHOTO_BAKE_SIZE, { colorTint });
+    const photo = await photoGltfFaces(files, bakeSize ?? MODEL_PHOTO_BAKE_SIZE, { colorTint, singleBox });
     return {
       boxes: photo.boxes?.length ? photo.boxes : [{ blobs: photo.blobs, aabb: photo.aabb }],
       fullAabb: photo.fullAabb || photo.aabb,
@@ -423,6 +441,7 @@ function tagBake(imageIdentifier: string): void {
 export function modelImportErrorI18nKey(err: unknown): string {
   const code = err instanceof Error ? err.message : String(err || '');
   switch (code) {
+    case 'MODEL_LOCAL_RESOURCE': return 'modelImport.localResource';
     case 'MODEL_EMPTY': return 'modelImport.error.empty';
     case 'MODEL_TOO_MANY_TRIANGLES': return 'modelImport.error.tooManyTriangles';
     case 'MODEL_FILE_TOO_LARGE': return 'modelImport.error.fileTooLarge';

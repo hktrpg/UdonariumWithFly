@@ -299,6 +299,7 @@ export class TerrainComponent implements OnChanges, OnDestroy, AfterViewInit, Af
   }
 
 
+  directReady = false;
   viewRotateZ = 10;
 
   ngOnChanges(): void {

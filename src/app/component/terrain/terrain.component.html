@@ -4,6 +4,9 @@
   <div class="component-content is-3d is-pointer-events-auto" [ngClass]="{'is-grab': !isLocked}" (dblclick)="onDoubleClick($event)"
     appRotable [rotable.option]="rotableOption" (rotable.ondragstart)="onMove()" (rotable.ondragend)="onMoved()" [rotable.disable]="isLocked"
     [ngStyle]="neonStyle">
+    <app-direct-model *ngIf="terrain.modelIdentifier && !is2DMode" [id]="terrain.modelIdentifier"
+      [width]="width * gridSize" [depth]="depth * gridSize" [height]="height * gridSize" [altitude]="altitude * gridSize"
+      [facing]="terrain.rotate" (readyChange)="directReady = $event"></app-direct-model>
     <!-- Enlarged pick target for thin signs / bridges (visual size unchanged). -->
     <div *ngIf="needsHitPad" class="thin-hit-pad is-3d"
       [style.transform]="'scale(' + hitPadScaleX + ', ' + hitPadScaleY + ')'"></div>
@@ -15,7 +18,7 @@
       </div>
       <div *ngIf="isSelected && isDropShadow && (terreinAltitude != 0 || (isSlope && !hasWall))" class="selected-highlight" [ngClass]="{'is-magnetic': isMagnetic}"></div>
     </ng-container>
-    <div class="is-3d texture" style="z-index: 1" [ngClass]="{'upright-transform': (height < 0.5 && altitude == 0), 'fall': (height >= 0.5 && altitude == 0)}" [ngStyle]="{transform: 'translateZ(' + (altitude * gridSize) + 'px)'}">
+    <div class="is-3d texture" [style.opacity]="directReady && terrain.modelIdentifier && !is2DMode ? 0 : null" style="z-index: 1" [ngClass]="{'upright-transform': (height < 0.5 && altitude == 0), 'fall': (height >= 0.5 && altitude == 0)}" [ngStyle]="{transform: 'translateZ(' + (altitude * gridSize) + 'px)'}">
       <ng-container *ngIf="hasFloor && isVisibleFloor && 0 < floorImageUrl.length">
         <div class="is-3d texture chrome-smooth-image-trick" [ngClass]="neonFloorClass + (isLocked ? '' : ' blinking-animation')"
           [ngStyle]="{'backface-visibility': isSlope ? 'visible' : 'hidden', 'transform': 'translateZ(' + ((height / (isSlope ? 2 : 1)) * gridSize) + 'px)' + floorModCss, filter: floorFilterCss}"

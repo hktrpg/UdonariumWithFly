@@ -482,6 +482,7 @@ export class GameCharacterComponent implements OnChanges, AfterViewInit, OnDestr
   gridSize: number = 50;
   math = Math;
   stringUtil = StringUtil;
+  directReady = false;
   viewRotateX = 50;
   viewRotateZ = 10;
   heightWidthRatio = 1.5;

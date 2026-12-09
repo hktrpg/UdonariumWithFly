@@ -38,6 +38,7 @@ import { PermissionSettingComponent } from 'component/permission-setting/permiss
 import { RolePasswordPromptComponent } from 'component/role-password-prompt/role-password-prompt.component';
 import { RoomJoinComponent } from 'component/room-join/room-join.component';
 import { RoomSettingComponent } from 'component/room-setting/room-setting.component';
+import { DirectModelComponent } from 'component/direct-model/direct-model.component';
 import { TerrainComponent } from 'component/terrain/terrain.component';
 import { TextNoteComponent } from 'component/text-note/text-note.component';
 import { TextViewComponent } from 'component/text-view/text-view.component';
@@ -232,6 +233,7 @@ import '@udonarium/table-fx/table-timer';
     GuidedTourComponent
   ],
   imports: [
+    DirectModelComponent,
     BrowserModule,
     BrowserAnimationsModule,
     CommonModule,

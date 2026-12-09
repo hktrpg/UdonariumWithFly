@@ -15,29 +15,42 @@ describe('StreetscapeJobService', () => {
 
   it('cancel aborts but finish/fail do not require panel lifecycle', () => {
     const job = new StreetscapeJobService();
-    job.begin();
+    const signal = job.begin();
     job.setStatus('downloading');
     job.pinHud();
-    job.finish('done');
+    job.finish(signal, 'done');
     expect(job.busy).toBe(false);
     expect(job.phase).toBe('done');
     expect(job.status).toBe('done');
     expect(job.showHud).toBe(true);
 
-    job.begin();
+    const next = job.begin();
     job.pinHud();
-    job.fail('');
+    job.fail(next);
     expect(job.phase).toBe('error');
     expect(job.busy).toBe(false);
   });
 
+  it('preserves the new import when a cancelled job reports late', () => {
+    const job = new StreetscapeJobService();
+    const old = job.begin();
+    job.cancel();
+    const current = job.begin();
+    job.finish(old, 'late');
+    job.fail(old);
+    expect(job.owns(current)).toBeTrue();
+    job.cancel();
+    expect(current.aborted).toBeTrue();
+    job.ngOnDestroy();
+  });
+
   it('dismissHud hides finished job but not a running one', () => {
     const job = new StreetscapeJobService();
-    job.begin();
+    const signal = job.begin();
     job.pinHud();
     job.dismissHud();
     expect(job.hudVisible).toBe(true);
-    job.finish('ok');
+    job.finish(signal, 'ok');
     job.dismissHud();
     expect(job.hudVisible).toBe(false);
     expect(job.phase).toBe('idle');

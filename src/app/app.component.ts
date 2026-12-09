@@ -362,9 +362,10 @@ export class AppComponent implements OnInit, AfterViewInit, OnDestroy {
     this.showAppUpdateBadge = this.appUpdate.isUpdateReady;
   }
 
-  /** Non-focusing toast for body-level audio import rejects (5s). */
-  audioRejectToastLines: string[] = [];
-  private audioRejectToastTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Non-focusing notice for media import problems (5s). */
+  importNoticeTitle = 'jukebox.reject.title';
+  importNoticeLines: string[] = [];
+  private importNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   memoryWarningDismissed = false;
 
   get otherPeers(): PeerCursor[] { return [PeerCursor.myCursor, ...Network.peers.filter(peer => peer.isOpen).map(peer => PeerCursor.findByPeerId(peer.peerId))].filter(peerCursor => peerCursor); /* ObjectStore.instance.getObjects(PeerCursor); */ }
@@ -457,7 +458,6 @@ export class AppComponent implements OnInit, AfterViewInit, OnDestroy {
 
     let diceBot: DiceBot = new DiceBot('DiceBot', this.chatMessageService);
     diceBot.initialize();
-    DiceBot.getHelpMessage('').then(() => this.lazyNgZoneUpdate(true));
 
     let jukebox: Jukebox = new Jukebox('Jukebox');
     jukebox.initialize();
@@ -611,6 +611,9 @@ export class AppComponent implements OnInit, AfterViewInit, OnDestroy {
       .on('LOCALE_CHANGED', () => {
         // Tab labels use ChatTabList.localizedName() (local display only — do not SyncVar-write).
         this.ngZone.run(() => this.lazyNgZoneUpdate(false));
+      })
+      .on<{ count: number }>('MODEL_IMPORT_INCOMPLETE', event => {
+        this.ngZone.run(() => this.showImportNotice('session.restoreTitle', [this.i18n.t('session.unreadableModels', { count: event.data.count })]));
       })
       .on('AUDIO_IMPORT_REJECTED', event => {
         const rejects = (event.data?.rejects || []) as JukeboxImportReject[];
@@ -1249,9 +1252,9 @@ export class AppComponent implements OnInit, AfterViewInit, OnDestroy {
   ngOnDestroy() {
     EventSystem.unregister(this);
     if (this.noticeIntervalTimer) clearTimeout(this.noticeIntervalTimer);
-    if (this.audioRejectToastTimer != null) {
-      clearTimeout(this.audioRejectToastTimer);
-      this.audioRejectToastTimer = null;
+    if (this.importNoticeTimer != null) {
+      clearTimeout(this.importNoticeTimer);
+      this.importNoticeTimer = null;
     }
     window.removeEventListener('keydown', this.onWindowKeydown, true);
     document.removeEventListener('visibilitychange', this.onDocumentVisibilityChange);
@@ -1517,21 +1520,17 @@ export class AppComponent implements OnInit, AfterViewInit, OnDestroy {
 
   async save() {
     if (this.isSaveing || this.GuestMode()) return;
-    const includeAudio = await this.saveDataService.askIncludeAudio('zip');
-    if (includeAudio == null) return;
     this.isSaveing = true;
     this.progresPercent = 0;
     let roomName = 0 < Network.peer.roomName.length
       ? Network.peer.roomName
       : 'HKTRPG';
-    await this.saveDataService.saveRoomAsync(roomName, percent => {
-      this.progresPercent = percent;
-    }, includeAudio);
-
-    setTimeout(() => {
+    try {
+      await this.saveDataService.saveRoomWithPreview(roomName, percent => { this.progresPercent = percent; });
+    } finally {
       this.isSaveing = false;
       this.progresPercent = 0;
-    }, 500);
+    }
   }
 
   handleFileSelect(event: Event) {
@@ -1544,16 +1543,22 @@ export class AppComponent implements OnInit, AfterViewInit, OnDestroy {
   /** Body / menu file drops: non-modal notice when audio is over the size cap. */
   private showAudioRejectToast(rejects: JukeboxImportReject[]) {
     const maxMb = Math.round(FileArchiver.MAX_AUDIO_BYTES / (1024 * 1024));
-    this.audioRejectToastLines = formatJukeboxImportRejectLines(
+    const lines = formatJukeboxImportRejectLines(
       rejects,
       (key, params) => this.i18n.t(key, params),
       maxMb,
     );
-    if (this.audioRejectToastTimer != null) clearTimeout(this.audioRejectToastTimer);
-    this.audioRejectToastTimer = setTimeout(() => {
+    this.showImportNotice('jukebox.reject.title', lines);
+  }
+
+  private showImportNotice(title: string, lines: string[]) {
+    this.importNoticeTitle = title;
+    this.importNoticeLines = lines;
+    if (this.importNoticeTimer != null) clearTimeout(this.importNoticeTimer);
+    this.importNoticeTimer = setTimeout(() => {
       this.ngZone.run(() => {
-        this.audioRejectToastLines = [];
-        this.audioRejectToastTimer = null;
+        this.importNoticeLines = [];
+        this.importNoticeTimer = null;
       });
     }, 5000);
   }

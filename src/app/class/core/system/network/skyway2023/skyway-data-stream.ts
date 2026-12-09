@@ -51,6 +51,7 @@ export class SkyWayDataStream extends EventEmitter implements WebRTCConnection {
 
   private isQueuing = false;
   private sendQueue: Set<Uint8Array> = new Set();
+  private interactiveBurst = 0;
   private prioritySendQueue: Set<Uint8Array> = new Set();
   private static readonly PRIORITY_SEND_MAX_BYTES = 32 * 1024;
   private queueRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -494,8 +495,8 @@ export class SkyWayDataStream extends EventEmitter implements WebRTCConnection {
 
   send(data: any) {
     if (!this.open) return;
-    const priority = !!(data && typeof data === 'object' && (data as { priority?: boolean }).priority);
-    let encodedData: Uint8Array = MessagePack.encode(data);
+    const encodedData = MessagePack.encode(data);
+    const priority = data?.priority ?? (encodedData.byteLength <= SkyWayDataStream.PRIORITY_SEND_MAX_BYTES);
 
     let total = Math.ceil(encodedData.byteLength / this.chunkSize);
     if (total <= 1) {
@@ -516,7 +517,7 @@ export class SkyWayDataStream extends EventEmitter implements WebRTCConnection {
 
   private addSendQueue(data: Uint8Array, priority = false) {
     if (!this.open) return;
-    if (priority || data.byteLength <= SkyWayDataStream.PRIORITY_SEND_MAX_BYTES) {
+    if (priority) {
       this.prioritySendQueue.add(data);
     } else {
       this.sendQueue.add(data);
@@ -559,7 +560,8 @@ export class SkyWayDataStream extends EventEmitter implements WebRTCConnection {
     }
 
     this.isQueuing = true;
-    const activeQueue = this.prioritySendQueue.size > 0 ? this.prioritySendQueue : this.sendQueue;
+    const activeQueue = this.prioritySendQueue.size && (!this.sendQueue.size || this.interactiveBurst < 8)
+      ? this.prioritySendQueue : this.sendQueue;
     const data = activeQueue.values().next().value;
     if (!data) {
       this.isQueuing = false;
@@ -571,14 +573,9 @@ export class SkyWayDataStream extends EventEmitter implements WebRTCConnection {
       return;
     }
 
-    // After bulk chunks, yield so newly queued token/cursor updates can preempt.
-    if (activeQueue === this.sendQueue && this.prioritySendQueue.size > 0) {
-      setZeroTimeout(this.execQueue);
-      return;
-    }
-
     try {
       channel.send(data);
+      this.interactiveBurst = activeQueue === this.prioritySendQueue ? Math.min(8, this.interactiveBurst + 1) : 0;
       activeQueue.delete(data);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'OperationError') {

@@ -6,6 +6,11 @@
     <div class="component-content is-3d is-pointer-events-auto" appRotable [rotable.option]="rotableOption"
       [rotable.disable]="isMoveLocked" (rotable.ondragstart)="onMove()" (rotable.ondragend)="onMoved()"
       (dblclick)="onDoubleClick($event)">
+      <app-direct-model *ngIf="gameCharacter.modelIdentifier && !is2DMode && !isHideIn" [id]="gameCharacter.modelIdentifier"
+        [width]="size * gridSize" [height]="height > 0 ? height * gridSize : size * gridSize * (gameCharacter.modelHeightRatio || 1)" [depth]="size * gridSize * (gameCharacter.modelDepthRatio || 1)" [altitude]="altitude * gridSize"
+        [style.opacity]="(hasInvisibleStatus ? 0.35 : 1) * (imageEffectOpacity ?? 1)" [style.filter]="imageEffectFilter"
+        [appearanceTransform]="imageEffectTransform"
+        [facing]="rotate" (readyChange)="directReady = $event"></app-direct-model>
       <ng-container *ngIf="!hasTokenFrame">
         <div class="pedestal-grab rotate-grab">
           <div class="pedestal-grab-border">
@@ -114,7 +119,7 @@
                   <img #characterImage *ngIf="0 < imageFile?.url?.length" class="image is-3d chrome-smooth-image-trick" [src]="imageFile.url | safe: 'resourceUrl'" [ngClass]="{'is-hide-in': isHideIn}"
                     [style.height.px]="(is2DMode || hasTokenFrame) ? null : characterImageHeight"
                     [style.filter]="imageEffectFilter"
-                    [style.opacity]="hasInvisibleStatus ? 0.35 : null" (load)="onImageLoad()">
+                    [style.opacity]="directReady && gameCharacter.modelIdentifier && !is2DMode && !isHideIn ? 0 : (hasInvisibleStatus ? 0.35 : null)" (load)="onImageLoad()">
                   <span class="token-frame-caption" *ngIf="showPolaroidCaption">{{ tokenFrameCaption }}</span>
                   <span *ngIf="pushPin" class="push-pin is-3d"
                     [style.left.px]="pushPinLeft"

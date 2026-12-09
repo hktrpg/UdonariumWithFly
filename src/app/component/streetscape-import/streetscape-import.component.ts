@@ -236,14 +236,6 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
     return this.job.begin();
   }
 
-  private endStreetscapeBusy(finalStatus?: string) {
-    if (!this.job.busy) {
-      if (finalStatus != null) this.job.setStatus(finalStatus);
-      return;
-    }
-    this.job.finish(finalStatus);
-  }
-
   private persistStreetscapeUiSession() {
     setStreetscapeUiSession({
       status: this.streetscapeStatus,
@@ -286,17 +278,22 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
 
   async createStreetscapeFromStreet() {
     if (!this.canActivate || this.streetscapeBusy) return;
-    this.abortStreetscapeWork();
     const q = this.streetscapeStreet.trim();
     if (!q) return;
+    const signal = this.beginStreetscapeAbort();
+    try {
+      await this.resolveStreetImport(q, signal, this.viewTable);
+    } finally { this.job.finish(signal); }
+  }
 
+  private async resolveStreetImport(q: string, signal: AbortSignal, table: GameTable) {
     if (this.streetscapeCountry === 'jp') {
-      await this.createStreetscapeFromJapan(q);
+      await this.createStreetscapeFromJapan(q, signal, table);
       return;
     }
 
     if (looksLikeOpen3dhkSheetId(q)) {
-      await this.startOpen3dhk({ sheet: q });
+      await this.startOpen3dhk({ sheet: q }, signal, table);
       return;
     }
 
@@ -307,6 +304,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
     } catch {
       hit = null;
     }
+    if (!this.job.owns(signal) || this.viewTable !== table) return;
     if (!hit?.sheet) {
       await this.modalService.open(ConfirmationComponent, {
         title: this.i18n.t('streetscape.errorTitle'),
@@ -328,21 +326,22 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
       okLabel: this.i18n.t('streetscape.confirmSheetOk'),
       cancelLabel: this.i18n.t('streetscape.confirmCancel'),
     });
-    if (!ok) return;
+    if (!ok || !this.job.owns(signal) || this.viewTable !== table) return;
 
     this.streetscapeStreetSuggestions = [];
     await this.startOpen3dhk({
       sheet: hit.sheet,
       street: hit.zh || hit.en || q,
       title: hit.label,
-    });
+    }, signal, table);
   }
 
-  private async createStreetscapeFromJapan(q: string) {
+  private async createStreetscapeFromJapan(q: string, signal: AbortSignal, table: GameTable) {
     let hits;
     try {
       hits = await searchPlateauCityGml(q);
     } catch {
+      if (!this.job.owns(signal) || this.viewTable !== table) return;
       await this.modalService.open(ConfirmationComponent, {
         title: this.i18n.t('streetscape.errorTitle'),
         text: this.i18n.t('streetscape.error.noStreetMatchJp'),
@@ -351,6 +350,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
       });
       return;
     }
+    if (!this.job.owns(signal) || this.viewTable !== table) return;
     const hintCode = this.streetscapeStreetSuggestions.find(s => s.streetValue === q)?.code || '';
     const hit = (hintCode && hits.find(h => h.cityCode === hintCode))
       || hits.find(h => h.cityName && (q.includes(h.cityName) || h.cityName.includes(q)))
@@ -374,7 +374,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
       okLabel: this.i18n.t('streetscape.confirmSheetOk'),
       cancelLabel: this.i18n.t('streetscape.confirmCancel'),
     });
-    if (!ok) return;
+    if (!ok || !this.job.owns(signal) || this.viewTable !== table) return;
 
     this.streetscapeStreetSuggestions = [];
     const max = Math.max(1, Math.floor(Number(ok) || defaultCount));
@@ -396,7 +396,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         meshCode: file.code,
         gmlUrl: file.url,
       },
-    });
+    }, signal);
   }
 
   async onStreetscapeStreetInput() {
@@ -447,14 +447,16 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
   async saveStreetscapePack() {
     if (!this.canActivate || !this.streetscapeExport?.files?.length) return;
     const { pack, files, fileName } = this.streetscapeExport;
-    this.job.begin();
+    const signal = this.job.begin();
     this.streetscapeStatus = this.i18n.t('streetscape.savingPack');
     this.changeDetector.markForCheck();
     try {
       await downloadStreetscapePack(pack, files, fileName);
-      this.endStreetscapeBusy(this.i18n.t('streetscape.savedPack'));
+      if (!this.job.owns(signal)) return;
+      this.job.finish(signal, this.i18n.t('streetscape.savedPack'));
     } catch (err) {
-      this.endStreetscapeBusy('');
+      if (!this.job.owns(signal)) return;
+      this.job.finish(signal, '');
       await this.modalService.open(ConfirmationComponent, {
         title: this.i18n.t('streetscape.errorTitle'),
         text: this.i18n.t(streetscapeErrorI18nKey(err)),
@@ -462,7 +464,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         materialIcon: 'error',
       });
     } finally {
-      this.persistStreetscapeUiSession();
+      if (!signal.aborted) this.persistStreetscapeUiSession();
       this.changeDetector.markForCheck();
     }
   }
@@ -473,23 +475,22 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
     const table = this.viewTable;
     if (!table || table.identifier !== deferred.tableId) return;
 
-    const n = deferred.buildingIds.length || deferred.maxFeatures;
-    const ok = await this.modalService.open(ConfirmationComponent, {
-      title: this.i18n.t('streetscape.confirmTitle'),
-      text: this.i18n.t('streetscape.confirmDeferredFacades', {
-        buildings: String(n),
-      }),
-      type: ConfirmationType.OK_CANCEL,
-      materialIcon: 'location_city',
-      okLabel: this.i18n.t('streetscape.confirmDownload'),
-      cancelLabel: this.i18n.t('streetscape.confirmCancel'),
-    });
-    if (!ok) return;
-
     const signal = this.beginStreetscapeAbort();
-    this.streetscapeStatus = this.i18n.t('streetscape.busyTextured');
-    this.changeDetector.markForCheck();
     try {
+      const n = deferred.buildingIds.length || deferred.maxFeatures;
+      const ok = await this.modalService.open(ConfirmationComponent, {
+        title: this.i18n.t('streetscape.confirmTitle'),
+        text: this.i18n.t('streetscape.confirmDeferredFacades', {
+          buildings: String(n),
+        }),
+        type: ConfirmationType.OK_CANCEL,
+        materialIcon: 'location_city',
+        okLabel: this.i18n.t('streetscape.confirmDownload'),
+        cancelLabel: this.i18n.t('streetscape.confirmCancel'),
+      });
+      if (!ok || !this.job.owns(signal) || this.viewTable !== table) { this.job.finish(signal); return; }
+      this.streetscapeStatus = this.i18n.t('streetscape.busyTextured');
+      this.changeDetector.markForCheck();
       registerBuiltinStreetscapeSources();
       let worldExtent = deferred.worldExtent;
       if (!worldExtent) {
@@ -505,8 +506,9 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
           rangeMode: 'floorOnly',
         };
         const floorLoad = await resolveStreetscapeSource(floorQuery).resolve(floorQuery, signal, (p) => {
-          this.applyStreetscapeSourceProgress(p);
+          this.applyStreetscapeSourceProgress(signal, p);
         });
+        signal.throwIfAborted();
         worldExtent = floorLoad.worldExtent || null;
         if (!worldExtent) throw new Error('STREETSCAPE_NO_FLOOR');
         deferred.worldExtent = worldExtent;
@@ -526,25 +528,27 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
       };
       const source = resolveStreetscapeSource(query);
       const load = await source.resolve(query, signal, (p) => {
-        this.applyStreetscapeSourceProgress(p);
+        this.applyStreetscapeSourceProgress(signal, p);
       });
+      signal.throwIfAborted();
       const result = await appendStreetscapeFacadesToTable(table, load, {
-        onProgress: (p) => this.applyStreetscapeBakeProgress(p),
+        onProgress: (p) => this.applyStreetscapeBakeProgress(signal, p),
         signal,
       });
+      signal.throwIfAborted();
       this.streetscapeAttribution = result.attribution;
       this.streetscapeDeferred = null;
       this.rememberStreetscapeExport(result.pack, result.exportFiles);
       const warn = result.warnings.filter(Boolean).slice(0, 4).join('; ');
-      this.endStreetscapeBusy(warn
+      this.job.finish(signal, warn
         ? this.i18n.t('streetscape.warnings', { detail: warn })
         : this.i18n.t('streetscape.doneFacades'));
     } catch (err) {
-      if (isStreetscapeAbort(err)) {
-        if (this.job.busy) this.job.fail('');
+      if (!this.job.owns(signal) || isStreetscapeAbort(err)) {
+        this.job.fail(signal);
         return;
       }
-      this.endStreetscapeBusy('');
+      this.job.finish(signal, '');
       await this.modalService.open(ConfirmationComponent, {
         title: this.i18n.t('streetscape.errorTitle'),
         text: this.i18n.t(streetscapeErrorI18nKey(err)),
@@ -552,7 +556,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         materialIcon: 'error',
       });
     } finally {
-      this.persistStreetscapeUiSession();
+      if (!signal.aborted) this.persistStreetscapeUiSession();
       this.changeDetector.markForCheck();
     }
   }
@@ -600,12 +604,14 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         };
       const source = resolveStreetscapeSource(query);
       const load = await source.resolve(query, signal, (p) => {
-        this.applyStreetscapeSourceProgress(p);
+        this.applyStreetscapeSourceProgress(signal, p);
       });
+      signal.throwIfAborted();
       const result = await appendStreetscapeModelsToTable(table, load, {
-        onProgress: (p) => this.applyStreetscapeBakeProgress(p),
+        onProgress: (p) => this.applyStreetscapeBakeProgress(signal, p),
         signal,
       });
+      signal.throwIfAborted();
       const newIds = (result.pack.features || []).map(f => f.id).filter(Boolean);
       const placed = this.mergePlacedBuildingIds([...exclude, ...newIds]);
       this.streetscapeActive = {
@@ -613,6 +619,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         placedBuildingIds: placed,
         worldExtent: result.worldExtent || active.worldExtent,
       };
+      signal.throwIfAborted();
       this.streetscapeAttribution = result.attribution || this.streetscapeAttribution;
       this.rememberStreetscapeExport(result.pack, result.exportFiles);
       if (newIds.length && active.country === 'hk' && active.sheet) {
@@ -633,15 +640,15 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         };
       }
       const warn = result.warnings.filter(w => w && !w.includes('already on map')).slice(0, 4).join('; ');
-      this.endStreetscapeBusy(warn
+      this.job.finish(signal, warn
         ? this.i18n.t('streetscape.warnings', { detail: warn })
         : this.i18n.t('streetscape.doneAddModels', { count: String(newIds.length) }));
     } catch (err) {
-      if (isStreetscapeAbort(err)) {
-        if (this.job.busy) this.job.fail('');
+      if (!this.job.owns(signal) || isStreetscapeAbort(err)) {
+        this.job.fail(signal);
         return;
       }
-      this.endStreetscapeBusy('');
+      this.job.finish(signal, '');
       await this.modalService.open(ConfirmationComponent, {
         title: this.i18n.t('streetscape.errorTitle'),
         text: this.i18n.t(streetscapeErrorI18nKey(err)),
@@ -649,7 +656,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         materialIcon: 'error',
       });
     } finally {
-      this.persistStreetscapeUiSession();
+      if (!signal.aborted) this.persistStreetscapeUiSession();
       this.changeDetector.markForCheck();
     }
   }
@@ -672,8 +679,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
     sheet: string;
     title?: string;
     street?: string;
-  }): Promise<number | false> {
-    const signal = this.beginStreetscapeAbort();
+  }, signal: AbortSignal): Promise<number | false> {
     this.streetscapeStatus = this.i18n.t('streetscape.progressIndex');
     this.changeDetector.markForCheck();
 
@@ -683,10 +689,11 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
       buildingCount = Math.max(0, await countOpen3dhkSheetBuildings(opts.sheet, {
         format: 'GLTF0',
         signal,
-        onProgress: (p) => this.applyStreetscapeSourceProgress(p),
+        onProgress: (p) => this.applyStreetscapeSourceProgress(signal, p),
       }));
+      signal.throwIfAborted();
       if (buildingCount < 1) {
-        this.endStreetscapeBusy('');
+        this.job.finish(signal, '');
         await this.modalService.open(ConfirmationComponent, {
           title: this.i18n.t('streetscape.errorTitle'),
           text: this.i18n.t('streetscape.error.noFeature'),
@@ -696,11 +703,11 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         return false;
       }
     } catch (err) {
-      if (isStreetscapeAbort(err)) {
-        if (this.job.busy) this.job.fail('');
+      if (!this.job.owns(signal) || isStreetscapeAbort(err)) {
+        this.job.fail(signal);
         return false;
       }
-      this.endStreetscapeBusy('');
+      this.job.finish(signal, '');
       await this.modalService.open(ConfirmationComponent, {
         title: this.i18n.t('streetscape.errorTitle'),
         text: this.i18n.t(streetscapeErrorI18nKey(err)),
@@ -709,7 +716,6 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
       });
       return false;
     } finally {
-      if (this.job.busy) this.endStreetscapeBusy('');
       this.changeDetector.markForCheck();
     }
 
@@ -736,7 +742,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
       okLabel: this.i18n.t('streetscape.confirmDownload'),
       cancelLabel: this.i18n.t('streetscape.confirmCancel'),
     });
-    if (!picked) return false;
+    if (!this.job.owns(signal) || !picked) { this.job.finish(signal); return false; }
 
     const count = Math.max(1, Math.min(maxPick, Math.floor(Number(picked) || defaultCount)));
     this.streetscapeMaxFeatures = count;
@@ -765,67 +771,70 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
     };
   }
 
-  private async startOpen3dhk(base: { sheet?: string; street?: string; title?: string }) {
-    let query = this.open3dhkQuery({ sheet: base.sheet, street: base.street });
+  private async startOpen3dhk(base: { sheet?: string; street?: string; title?: string }, signal: AbortSignal, table: GameTable) {
+    try {
+      let query = this.open3dhkQuery({ sheet: base.sheet, street: base.street });
 
-    // Resolve sheet id early when user typed a street name.
-    if (!query.sheet && query.street) {
-      try {
-        if (looksLikeOpen3dhkSheetId(query.street)) {
-          query = this.open3dhkQuery({ sheet: query.street.trim(), street: query.street });
-          base = { ...base, sheet: query.sheet };
-        } else {
-          const catalog = await fetchStreetscapeCatalog();
-          const want = query.street.toLowerCase();
-          const matched = catalog.streets.find(s => {
-            const street = (s.street || '').toLowerCase();
-            const title = (s.title || '').toLowerCase();
-            return street === want || title.includes(want) || street.includes(want);
-          });
-          if (matched?.sheet) {
-            query = this.open3dhkQuery({ sheet: matched.sheet, street: matched.street || query.street });
-            base = { ...base, sheet: matched.sheet, title: matched.title || base.title, street: matched.street };
+      // Resolve sheet id early when user typed a street name.
+      if (!query.sheet && query.street) {
+        try {
+          if (looksLikeOpen3dhkSheetId(query.street)) {
+            query = this.open3dhkQuery({ sheet: query.street.trim(), street: query.street });
+            base = { ...base, sheet: query.sheet };
           } else {
-            const index = await loadStreetSheetIndex();
-            const hit = resolveStreetToSheet(index, query.street);
-            if (hit?.sheet) {
-              query = this.open3dhkQuery({ sheet: hit.sheet, street: hit.zh || hit.en || query.street });
-              base = { ...base, sheet: hit.sheet, title: base.title || hit.label, street: hit.zh || hit.en };
+            const catalog = await fetchStreetscapeCatalog();
+            const want = query.street.toLowerCase();
+            const matched = catalog.streets.find(s => {
+              const street = (s.street || '').toLowerCase();
+              const title = (s.title || '').toLowerCase();
+              return street === want || title.includes(want) || street.includes(want);
+            });
+            if (matched?.sheet) {
+              query = this.open3dhkQuery({ sheet: matched.sheet, street: matched.street || query.street });
+              base = { ...base, sheet: matched.sheet, title: matched.title || base.title, street: matched.street };
+            } else {
+              const index = await loadStreetSheetIndex();
+              const hit = resolveStreetToSheet(index, query.street);
+              if (hit?.sheet) {
+                query = this.open3dhkQuery({ sheet: hit.sheet, street: hit.zh || hit.en || query.street });
+                base = { ...base, sheet: hit.sheet, title: base.title || hit.label, street: hit.zh || hit.en };
+              }
             }
           }
+        } catch {
+          // fall through; resolve() will retry catalog / index
         }
-      } catch {
-        // fall through; resolve() will retry catalog / index
       }
-    }
 
-    if (!query.sheet) {
-      await this.modalService.open(ConfirmationComponent, {
-        title: this.i18n.t('streetscape.errorTitle'),
-        text: this.i18n.t('streetscape.error.noStreetMatch'),
-        type: ConfirmationType.OK,
-        materialIcon: 'error',
-      });
-      return;
-    }
+      if (!this.job.owns(signal) || this.viewTable !== table) return;
+      if (!query.sheet) {
+        await this.modalService.open(ConfirmationComponent, {
+          title: this.i18n.t('streetscape.errorTitle'),
+          text: this.i18n.t('streetscape.error.noStreetMatch'),
+          type: ConfirmationType.OK,
+          materialIcon: 'error',
+        });
+        return;
+      }
 
-    const count = await this.confirmOpen3dhkDownload({
-      sheet: query.sheet,
-      title: base.title,
-      street: query.street,
-    });
-    if (!count) return;
-
-    query = this.open3dhkQuery({ sheet: query.sheet, street: query.street });
-
-    await this.runStreetscape(query, {
-      country: 'hk',
-      deferFacades: {
-        sheet: query.sheet || '',
+      const count = await this.confirmOpen3dhkDownload({
+        sheet: query.sheet,
         title: base.title,
         street: query.street,
-      },
-    });
+      }, signal);
+      if (!this.job.owns(signal) || this.viewTable !== table || !count) return;
+
+      query = this.open3dhkQuery({ sheet: query.sheet, street: query.street });
+
+      await this.runStreetscape(query, {
+        country: 'hk',
+        deferFacades: {
+          sheet: query.sheet || '',
+          title: base.title,
+          street: query.street,
+        },
+      }, signal);
+    } finally { this.job.finish(signal); }
   }
 
   private async runStreetscape(
@@ -844,8 +853,8 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         street?: string;
       } | null;
     } = {},
+    signal = this.beginStreetscapeAbort(),
   ) {
-    const signal = this.beginStreetscapeAbort();
     this.streetscapeStatus = this.i18n.t(
       opts.country === 'jp' ? 'streetscape.busyJapan' : 'streetscape.busy',
     );
@@ -856,19 +865,22 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
       const result = await generateStreetscape({
         query,
         signal,
-        onProgress: (p: StreetscapeProgress) => this.applyStreetscapeBakeProgress(p),
+        onProgress: (p: StreetscapeProgress) => this.applyStreetscapeBakeProgress(signal, p),
         onAfterFloor: async ({ table }) => {
+          signal.throwIfAborted();
           this.streetscapeStatus = this.i18n.t('streetscape.progressFloorCrop');
           this.persistStreetscapeUiSession();
           this.changeDetector.markForCheck();
           // Map is on the table — crop edges with live preview before 3D models.
-          await this.floorCrop.open(table, { allowSkip: true });
+          await this.floorCrop.open(table, { allowSkip: true, signal });
+          signal.throwIfAborted();
           this.streetscapeStatus = this.i18n.t('streetscape.busyAddModels');
           this.persistStreetscapeUiSession();
           this.changeDetector.markForCheck();
         },
       });
       // generateStreetscape already viewTableLocal's the new table.
+      signal.throwIfAborted();
       this.streetscapeAttribution = result.attribution;
       this.rememberStreetscapeExport(result.pack, result.exportFiles);
       const buildingIds = (result.pack.features || []).map(f => f.id).filter(Boolean);
@@ -919,17 +931,17 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         this.streetscapeDeferred = null;
       }
       const warn = result.warnings.filter(Boolean).slice(0, 4).join('; ');
-      this.endStreetscapeBusy(warn
+      this.job.finish(signal, warn
         ? this.i18n.t('streetscape.warnings', { detail: warn })
         : (this.streetscapeDeferred
           ? this.i18n.t('streetscape.doneMapOnly')
           : this.i18n.t('streetscape.done')));
     } catch (err) {
-      if (isStreetscapeAbort(err)) {
-        if (this.job.busy) this.job.fail('');
+      if (!this.job.owns(signal) || isStreetscapeAbort(err)) {
+        this.job.fail(signal);
         return;
       }
-      this.endStreetscapeBusy('');
+      this.job.finish(signal, '');
       await this.modalService.open(ConfirmationComponent, {
         title: this.i18n.t('streetscape.errorTitle'),
         text: this.i18n.t(streetscapeErrorI18nKey(err)),
@@ -937,7 +949,7 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
         materialIcon: 'error',
       });
     } finally {
-      this.persistStreetscapeUiSession();
+      if (!signal.aborted) this.persistStreetscapeUiSession();
       this.changeDetector.markForCheck();
     }
   }
@@ -977,7 +989,8 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
     this.persistStreetscapeUiSession();
   }
 
-  private applyStreetscapeSourceProgress(p: { phase: string; current: number; total: number; message?: string }) {
+  private applyStreetscapeSourceProgress(signal: AbortSignal, p: { phase: string; current: number; total: number; message?: string }) {
+    if (!this.job.owns(signal)) return;
     if (p.phase !== 'download') {
       if (p.phase === 'unpack') this.streetscapeStatus = this.i18n.t('streetscape.progressUnpack');
       this.persistStreetscapeUiSession();
@@ -1013,7 +1026,8 @@ export class StreetscapeImportComponent implements OnInit, OnDestroy {
     this.changeDetector.detectChanges();
   }
 
-  private applyStreetscapeBakeProgress(p: StreetscapeProgress) {
+  private applyStreetscapeBakeProgress(signal: AbortSignal, p: StreetscapeProgress) {
+    if (!this.job.owns(signal)) return;
     if (p.phase === 'download') {
       if (p.message === 'probe') {
         this.streetscapeStatus = this.i18n.t('streetscape.progressProbe', {

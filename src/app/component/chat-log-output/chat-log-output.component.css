@@ -8,3 +8,7 @@
   color: HighlightText;
   background-color: Highlight;
 }
+
+article { display: grid; gap: .35rem; padding: .5rem 0; }
+article textarea { min-height: 3rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }

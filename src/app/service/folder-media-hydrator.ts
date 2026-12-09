@@ -9,6 +9,7 @@ import { PdfState } from '@udonarium/core/file-storage/pdf-file';
 import { PdfStorage } from '@udonarium/core/file-storage/pdf-storage';
 import { VideoState } from '@udonarium/core/file-storage/video-file';
 import { VideoStorage } from '@udonarium/core/file-storage/video-storage';
+import { modelAssets } from '@udonarium/terrain-model/model-assets';
 import { Network } from '@udonarium/core/system';
 import { collectRoomMediaRefs } from '@udonarium/core/file-storage/room-media-refs';
 import { getResourcePolicy } from '@udonarium/core/file-storage/resource-policy';
@@ -20,6 +21,13 @@ export class FolderMediaHydrator {
   static get instance(): FolderMediaHydrator {
     if (!FolderMediaHydrator._instance) FolderMediaHydrator._instance = new FolderMediaHydrator();
     return FolderMediaHydrator._instance;
+  }
+
+  private audioExcludedInRoom: string | null = null;
+  private roomKey(): string { return JSON.stringify([Network.peer?.roomId, Network.peer?.roomName]); }
+
+  setSlotAudioPolicy(includeAudio: boolean): void {
+    this.audioExcludedInRoom = includeAudio ? null : this.roomKey();
   }
 
   private index: Map<string, string> | null = null;
@@ -105,17 +113,30 @@ export class FolderMediaHydrator {
     if (this.isLibraryDeleted(id)) return false;
     if (this.isComplete(kind, id)) return true;
 
-    const key = `${kind}:${id}`;
+    return this.shareRead(`${kind}:${id}`, () => this.hydrateInner(kind, id));
+  }
+
+  private async shareRead(key: string, read: () => Promise<boolean>): Promise<boolean> {
+    key = this.roomKey() + '/' + key;
     const pending = this.inFlight.get(key);
     if (pending) return pending;
 
-    const work = this.hydrateInner(kind, id);
+    const work = read();
     this.inFlight.set(key, work);
     try {
       return await work;
     } finally {
       this.inFlight.delete(key);
     }
+  }
+
+  async hydrateModel(id: string): Promise<boolean> {
+    if (!isContentHashIdentifier(id) || !this.canHydrate()) return false;
+    if (modelAssets.get(id)) return true;
+    return this.shareRead('model:' + id, async () => {
+      await this.importMediaByHash(id);
+      return !!modelAssets.get(id);
+    });
   }
 
   private isCompleteAny(identifier: string): boolean {
@@ -131,8 +152,10 @@ export class FolderMediaHydrator {
 
   private async importMediaByHash(identifier: string): Promise<boolean> {
     if (this.isLibraryDeleted(identifier)) return false;
+    const room = this.roomKey();
     const fileName = await this.findFileName(identifier);
     if (!fileName || this.isLibraryDeleted(identifier)) return false;
+    if (this.audioExcludedInRoom === this.roomKey() && MimeType.isAudioFile({ name: fileName })) return false;
 
     const mediaDir = await FolderBackupService.instance?.getMediaDirectoryHandle();
     if (!mediaDir || this.isLibraryDeleted(identifier)) return false;
@@ -142,7 +165,8 @@ export class FolderMediaHydrator {
       if (this.isLibraryDeleted(identifier)) return false;
       const type = MimeType.type(fileName) || raw.type || '';
       const file = new File([raw], fileName, { type });
-      if (this.isLibraryDeleted(identifier)) return false;
+      if (room !== this.roomKey() || this.isLibraryDeleted(identifier)) return false;
+      if (this.audioExcludedInRoom === room && MimeType.isAudioFile(file)) return false;
       await FileArchiver.instance.importMediaFile(file);
     } catch (e) {
       console.warn('FolderMediaHydrator hydrate failed', fileName, e);

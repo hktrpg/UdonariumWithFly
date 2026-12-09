@@ -61,6 +61,14 @@
             "main": "src/main.ts"
           },
           "configurations": {
+            "multiplayer": {
+              "main": "e2e/seat.ts",
+              "tsConfig": "e2e/tsconfig.seat.json",
+              "optimization": false,
+              "sourceMap": false,
+              "namedChunks": true,
+              "extractLicenses": false
+            },
             "production": {
               "budgets": [
                 {
@@ -99,6 +107,7 @@
             "proxyConfig": "proxy.conf.js"
           },
           "configurations": {
+            "multiplayer": { "buildTarget": "udonarium:build:multiplayer" },
             "production": {
               "buildTarget": "udonarium:build:production"
             },
@@ -130,6 +139,8 @@
               "src/app/class/**/*.spec.ts",
               "src/app/service/default-room/**/*.spec.ts",
               "src/app/service/app-update.service.spec.ts",
+              "src/app/service/streetscape-job.service.spec.ts",
+              "src/app/component/streetscape-import/streetscape-import.component.spec.ts",
               "src/app/service/folder-backup-layout.spec.ts",
               "src/app/service/save-snapshot.flush.spec.ts",
               "src/app/service/save-xml-remap.spec.ts",

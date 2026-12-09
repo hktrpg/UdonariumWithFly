@@ -31,6 +31,10 @@ export class ObjectSynchronizer {
   private poseGraceUntil = new Map<ObjectIdentifier, number>();
   static readonly POSE_GRACE_MS = 900;
 
+  private probeTimer: ReturnType<typeof setInterval> | null = null;
+  private probeIndex = 0;
+  private catalogSends = new Map<string, number>();
+
   private constructor() { }
 
   /** Call after committing a drag pose so in-flight peer updates do not overwrite it. */
@@ -56,13 +60,18 @@ export class ObjectSynchronizer {
         if (!event.isSendFromSelf) return;
         netDebug('CONNECT_PEER GameRoomService !!!', event.data.peerId);
         this.scrubStaleHolders();
+        this.startProbes();
         if (this.peerSyncHold > 0) {
           this.pendingCatalogPeers.add(event.data.peerId);
           return;
         }
         this.sendCatalog(event.data.peerId);
       })
+      .on('CLOSE_NETWORK', () => this.resetRoom())
+      .on('NETWORK_SESSION_CHANGING', () => this.resetRoom())
       .on('DISCONNECT_PEER', event => {
+        this.stopCatalog(event.data.peerId);
+        if (!Network.peerIds.some(id => id !== event.data.peerId)) this.stopProbes();
         this.removePeerMap(event.data.peerId);
         this.pendingCatalogPeers.delete(event.data.peerId);
         this.scrubHolderPeer(event.data.peerId);
@@ -111,6 +120,10 @@ export class ObjectSynchronizer {
   /** Pause catalog/inbound apply so a join-then-load does not push lobby defaults. */
   holdPeerSync() {
     this.peerSyncHold++;
+    for (const peer of this.catalogSends.keys()) {
+      this.pendingCatalogPeers.add(peer);
+      this.stopCatalog(peer);
+    }
   }
 
   /** Join probe: request host objects without applying them to the local tabletop. */
@@ -150,12 +163,21 @@ export class ObjectSynchronizer {
   }
 
   destroy() {
-    EventSystem.unregister(this);
+    this.resetRoom();
     this.peerSyncHold = 0;
+    this.joinFetch = false;
+    EventSystem.unregister(this);
+  }
+
+  private resetRoom() {
+    this.stopProbes();
+    for (const task of this.tasks) task.cancel();
+    this.tasks = [];
+    this.peerMap.clear();
+    this.requestMap.clear();
     this.pendingCatalogPeers.clear();
     this.pendingInboundCatalogs = [];
     this.pendingInboundUpdates = [];
-    this.joinFetch = false;
     this.poseGraceUntil.clear();
   }
 
@@ -190,7 +212,7 @@ export class ObjectSynchronizer {
       }
       if (ObjectStore.instance.isDeleted(item.identifier) && !this.joinFetch) {
         EventSystem.call('DELETE_GAME_OBJECT', { aliasName: '', identifier: item.identifier }, sendFrom);
-      } else {
+      } else if (this.joinFetch || (ObjectStore.instance.get(item.identifier)?.version ?? -1) < item.version) {
         this.addRequestMap(item, sendFrom);
       }
     }
@@ -234,19 +256,42 @@ export class ObjectSynchronizer {
     return newObject;
   }
 
+  private startProbes() {
+    if (this.probeTimer !== null) return;
+    this.probeTimer = setInterval(() => {
+      const peers = Network.peerIds;
+      if (this.peerSyncHold || !Network.isOpen || !peers.length) return;
+      this.sendCatalog(peers[this.probeIndex++ % peers.length]);
+    }, 25_000);
+  }
+
+  private stopProbes() {
+    if (this.probeTimer !== null) clearInterval(this.probeTimer);
+    this.probeTimer = null;
+    this.probeIndex = 0;
+    for (const id of this.catalogSends.keys()) this.stopCatalog(id);
+  }
+
+  private stopCatalog(peer: string) {
+    clearInterval(this.catalogSends.get(peer));
+    this.catalogSends.delete(peer);
+  }
+
   private sendCatalog(sendTo: PeerId) {
+    if (this.catalogSends.has(sendTo)) return;
     let catalog = ObjectStore.instance.getCatalog();
-    let interval = setInterval(() => {
+    let interval = window.setInterval(() => {
       let count = catalog.length < 2048 ? catalog.length : 2048;
       EventSystem.call('SYNCHRONIZE_GAME_OBJECT', catalog.splice(0, count), sendTo);
-      if (catalog.length < 1) clearInterval(interval);
+      if (catalog.length < 1) this.stopCatalog(sendTo);
     });
+    this.catalogSends.set(sendTo, interval);
   }
 
   private addRequestMap(item: CatalogItem, sendFrom: PeerId) {
     let request = this.requestMap.get(item.identifier);
     if (request && request.version === item.version) {
-      request.holderIds.push(sendFrom);
+      if (!request.holderIds.includes(sendFrom)) request.holderIds.push(sendFrom);
       this.addPeerMap(sendFrom);
     } else if (!request || request.version < item.version) {
       this.requestMap.set(item.identifier, { identifier: item.identifier, version: item.version, holderIds: [sendFrom], ttl: 2 });

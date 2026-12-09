@@ -1,3 +1,5 @@
+import { inject } from '@angular/core';
+import { DeviceResourceProfileService } from 'service/device-resource-profile.service';
 import { AfterViewInit, ChangeDetectorRef, Component, NgZone, OnDestroy, OnInit } from '@angular/core';
 
 import { ObjectStore } from '@udonarium/core/synchronize-object/object-store';
@@ -53,6 +55,7 @@ import * as localForage from 'localforage';
     standalone: false
 })
 export class PeerMenuComponent implements OnInit, OnDestroy, AfterViewInit {
+  readonly quality = inject(DeviceResourceProfileService);
   targetUserId: string = '';
   networkService = Network
 
@@ -397,8 +400,7 @@ export class PeerMenuComponent implements OnInit, OnDestroy, AfterViewInit {
 
   async saveFolderBackup() {
     if (this.GuestMode() || !this.networkService.peer?.isRoom) return;
-    if (!(await this.folderBackup.ensureBound())) return;
-    await this.folderBackup.flush({ timeoutMs: 60000 });
+    await this.folderBackup.saveWithPreview();
   }
 
   loadFolderBackup() {
@@ -408,17 +410,15 @@ export class PeerMenuComponent implements OnInit, OnDestroy, AfterViewInit {
 
   async downloadZip() {
     if (this.GuestMode() || !this.networkService.peer?.isRoom || this.isDownloadingZip) return;
-    const includeAudio = await this.saveDataService.askIncludeAudio('zip');
-    if (includeAudio == null) return;
     this.isDownloadingZip = true;
     this.downloadZipPercent = 0;
     const roomName = 0 < this.networkService.peer.roomName.length
       ? this.networkService.peer.roomName
       : 'HKTRPG';
     try {
-      await this.saveDataService.saveRoomAsync(roomName, percent => {
+      await this.saveDataService.saveRoomWithPreview(roomName, percent => {
         this.downloadZipPercent = percent;
-      }, includeAudio);
+      });
     } finally {
       setTimeout(() => {
         this.isDownloadingZip = false;

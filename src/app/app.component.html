@@ -73,10 +73,10 @@
 <scene-nav></scene-nav>
 <pause-overlay></pause-overlay>
 <connection-busy-overlay></connection-busy-overlay>
-<div class="ephemeral-notice" *ngIf="audioRejectToastLines.length"
+<div class="ephemeral-notice" *ngIf="importNoticeLines.length"
   role="status" aria-live="polite" aria-atomic="true">
-  <div class="ephemeral-notice-title">{{ 'jukebox.reject.title' | i18n }}</div>
-  <div class="ephemeral-notice-line" *ngFor="let line of audioRejectToastLines">{{ line }}</div>
+  <div class="ephemeral-notice-title">{{ importNoticeTitle | i18n }}</div>
+  <div class="ephemeral-notice-line" *ngFor="let line of importNoticeLines">{{ line }}</div>
 </div>
 <div class="ephemeral-notice" *ngIf="showMemoryResourceWarning"
   role="status" aria-live="polite" aria-atomic="true">

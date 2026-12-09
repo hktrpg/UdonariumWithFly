@@ -1,0 +1,48 @@
+import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import type {} from './seat';
+
+test('edit and reopen a public report without changing the chat history', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#app-table-layer')).toBeVisible();
+  await page.locator('.guided-tour-bubble.welcome .gt-btn:not(.primary)').click();
+  await page.evaluate(async () => {
+    window.seat.message('public session line');
+    window.seat.message('private session line', 'Bob');
+    window.seat.message('session in tab two', '', 'second-report-tab');
+    await window.seat.openReport();
+  });
+  const panel = page.locator('app-chat-log-output');
+  await panel.locator('.settings-list').selectOption('e2e-chat');
+  await panel.getByRole('radio', { name: /戰報|战报|セッションレポート|session report/i }).check();
+  await panel.locator('section').filter({ has: page.locator('input[type="datetime-local"]') }).getByRole('button').first().click();
+  await expect(panel.locator('textarea')).toHaveCount(1);
+  await panel.locator('textarea').fill('edited session line');
+  await panel.locator('article input:not([type])').fill('Chapter One');
+  await panel.locator('article input[type="checkbox"]').first().check();
+  const collect = panel.locator('section').filter({ has: page.locator('input[type="datetime-local"]') }).getByRole('button').first();
+  await panel.locator('.settings-list').selectOption('second-report-tab');
+  await collect.click();
+  await expect(panel.locator('textarea')).toHaveValue('session in tab two');
+  await page.evaluate(() => window.seat.closeReport());
+  await expect(panel).toHaveCount(0);
+  await page.evaluate(() => window.seat.openReport());
+  await expect(panel.locator('textarea')).toHaveValue('session in tab two');
+  await panel.locator('.settings-list').selectOption('e2e-chat');
+  await collect.click();
+  await expect(panel.locator('textarea')).toHaveValue('edited session line');
+  await expect(panel.locator('article input[type="checkbox"]').first()).toBeChecked();
+  await panel.locator('section').filter({ has: page.locator('textarea') }).getByRole('button').nth(1).click();
+  await expect(panel.locator('pre')).toContainText('Chapter One');
+  await expect(panel.locator('pre')).not.toContainText('private session line');
+  const ready = page.waitForEvent('download');
+  await panel.getByRole('button', { name: /Markdown/ }).click();
+  const download = await ready;
+  expect(download.suggestedFilename()).toMatch(/-report\.md$/);
+  const markdown = await readFile((await download.path())!, 'utf8');
+  expect(markdown.trim()).toBe((await panel.locator('pre').textContent())!.trim());
+  expect(markdown).toContain('edited session line');
+  const chat = await page.evaluate(() => window.seat.chat());
+  expect(chat).toContain('public session line');
+  expect(chat).not.toContain('edited session line');
+});

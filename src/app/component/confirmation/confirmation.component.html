@@ -36,6 +36,11 @@
       </label>
     </div>
 
+    <details *ngFor="let group of choiceDetails[choiceValue]" class="backup-details" #details (toggle)="details.open">
+      <summary>{{ group.label }} ({{ group.items.length }})</summary>
+      <pre *ngIf="details.open">{{ group.items.join('\n') }}</pre>
+    </details>
+
     <label class="field prompt-field" *ngIf="hasInput">
       <span *ngIf="inputLabel">{{ inputLabel }}</span>
       <input

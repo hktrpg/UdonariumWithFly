@@ -104,7 +104,7 @@ export class TableFloorCropComponent implements OnInit, OnDestroy {
   }
 
   apply() {
-    if (!this.table || this.applying) return;
+    if (this.settled || !this.table || this.applying) return;
     this.applying = true;
     try {
       // Persist % only — keep original aerial + model positions.
@@ -118,6 +118,7 @@ export class TableFloorCropComponent implements OnInit, OnDestroy {
   }
 
   skip() {
+    if (this.settled) return;
     // Import flow: leave whatever was stored (usually none).
     this.livePreview?.(this.openedInsets);
     this.finish('skip');
@@ -125,6 +126,7 @@ export class TableFloorCropComponent implements OnInit, OnDestroy {
   }
 
   cancel() {
+    if (this.settled) return;
     // Revert live preview to the insets from when the panel opened.
     this.livePreview?.(this.openedInsets);
     this.finish('cancel');

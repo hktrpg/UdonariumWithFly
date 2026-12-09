@@ -39,9 +39,9 @@ const EDGE_DILATE_PX = 2;
 export async function photoGltfFaces(
   files: File[],
   maxSize: number = MODEL_PHOTO_BAKE_SIZE,
-  opts?: { colorTint?: { r: number; g: number; b: number } },
+  opts?: { singleBox?: boolean; colorTint?: { r: number; g: number; b: number } },
 ): Promise<PhotoGltfFacesResult> {
-  const { THREE, scene, dispose } = await loadPhotoScene(files);
+  const { THREE, scene, dispose } = await loadPhotoScene(files, !!opts?.singleBox);
   if (opts?.colorTint) applyColorTintToScene(scene, opts.colorTint);
   let renderer: import('three').WebGLRenderer | undefined;
   try {
@@ -82,7 +82,7 @@ export async function photoGltfFaces(
     // Split on the full mesh AABB (not a visual probe). Visual tightening
     // clamps verts and turns L/U courtyards into vertical strips (一字排).
     // Multiple boxes are required for L/U — a single AABB leaves a missing corner.
-    let splitAabbs = splitFootprintFromPositions(positions, meshAabb);
+    let splitAabbs = opts?.singleBox ? [meshAabb] : splitFootprintFromPositions(positions, meshAabb);
     // Hollow textured shells (Open3Dhk) can leave a thin wall ring / shard after
     // rasterize. Using that shard for the top face paints a facade edge on「地板」.
     splitAabbs = preferFullAabbIfShards(splitAabbs, meshAabb);
@@ -268,9 +268,9 @@ function isExt(file: File, re: RegExp): boolean {
   return re.test(packagePathOf(file)) || re.test(file.name || '');
 }
 
-async function loadPhotoScene(files: File[]): Promise<LoadedGltf> {
+async function loadPhotoScene(files: File[], localOnly: boolean): Promise<LoadedGltf> {
   if (files.some(f => isExt(f, /\.glb$/i) || isExt(f, /\.gltf$/i))) {
-    return loadGltfScene(files);
+    return loadGltfScene(files, localOnly);
   }
   if (files.some(f => isExt(f, /\.fbx$/i))) {
     return loadFbxScene(files);

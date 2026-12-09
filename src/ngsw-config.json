@@ -8,7 +8,9 @@
       "resources": {
         "files": [
           "/*.css",
-          "/*.js",
+          "/main*.js",
+          "/runtime*.js",
+          "/polyfills*.js",
           "/assets/images/**",
           "/assets/sounds/**",
           "/assets/styles.css",
@@ -22,6 +24,7 @@
       "updateMode": "prefetch",
       "resources": {
         "files": [
+          "/*.js",
           "/lib/**",
           "/*.(eot|svg|cur|jpg|png|webp|gif|otf|ttf|woff|woff2|ani)",
           "!/mobile.jpg"

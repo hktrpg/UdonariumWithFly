@@ -1,11 +1,11 @@
 import { GuestSession } from '@udonarium/guest-session';
 import { withNativeDateForLoad } from './native-date';
-import { setZeroTimeout } from '../util/zero-timeout';
+import { clearZeroTimeout, setZeroTimeout } from '../util/zero-timeout';
 import { Connection, ConnectionCallback } from './connection';
 import { IPeerContext, PeerContext } from './peer-context';
 import { IRoomInfo } from './room-info';
 import { LastRoomSession } from '@udonarium/room-reconnect.util';
-import { outboundEventPriority } from './outbound-priority';
+import { outboundBatches, outboundEventPriority } from './outbound-priority';
 
 type QueueItem = { data: any, sendTo: string };
 type ConnectionClass = new (...args: any[]) => Connection;
@@ -18,6 +18,7 @@ export class Network {
     if (!Network._instance) Network._instance = new Network();
     return Network._instance;
   }
+  get sessionGeneration(): number { return this.connectionGen; }
   get isOpen(): boolean { return this.connection ? this.connection.peer.isOpen : false; }
   /** True between open() and OPEN_NETWORK / NETWORK_ERROR — peer menu shows Connecting. */
   get isOpening(): boolean { return this.opening && !this.isOpen; }
@@ -91,6 +92,10 @@ export class Network {
   open(userId?: string)
   open(userId: string, roomId: string, roomName: string, password: string)
   open(...args: any[]) {
+    if (this.connection) {
+      this.advanceSession();
+      this.callback.onSessionChanging?.();
+    }
     const seq = ++this.openSeq;
     this.opening = true;
     void this.openSerialized(seq, ...args);
@@ -123,6 +128,8 @@ export class Network {
       return;
     }
 
+    // Work queued while disconnected belongs to the previous local table.
+    this.advanceSession();
     this.connection = this.initializeConnection();
     this.connection.open.apply(this.connection, args);
 
@@ -134,8 +141,15 @@ export class Network {
     void this.closeAsync();
   }
 
-  private async closeAsync() {
+  private advanceSession() {
     this.connectionGen++;
+    this.queue.clear();
+    if (this.sendInterval !== null) clearZeroTimeout(this.sendInterval);
+    this.sendInterval = null;
+  }
+
+  private async closeAsync() {
+    this.advanceSession();
     const conn = this.connection;
     this.connection = null;
     this.connectionClassPromise = null;
@@ -182,7 +196,12 @@ export class Network {
     const pending = Array.from(this.queue);
     pending.sort((a, b) => outboundEventPriority(a.data) - outboundEventPriority(b.data));
 
-    let loopCount = pending.length < 128 ? pending.length : 128;
+    // Reserve one slot for waiting file data even under continuous pointer traffic.
+    if (pending.length > 128 && outboundEventPriority(pending[127].data) < 60) {
+      const bulk = pending.findIndex(item => outboundEventPriority(item.data) >= 60);
+      if (bulk >= 128) pending.splice(127, 0, pending.splice(bulk, 1)[0]);
+    }
+    let loopCount = Math.min(128, pending.length);
     for (let item of pending) {
       if (loopCount <= 0) break;
       loopCount--;
@@ -199,15 +218,13 @@ export class Network {
 
     // Deliver — keep queue items when send rejects (stale unicast target).
     if (this.connection) {
-      if (broadcast.length) {
-        if (!this.connection.send(broadcast)) {
-          for (const data of broadcast) this.queue.add({ data, sendTo: undefined });
+      for (const batch of outboundBatches(broadcast)) {
+        if (!this.connection.send(batch)) {
+          for (const data of batch) this.queue.add({ data, sendTo: undefined });
         }
       }
-      for (let sendTo in unicast) {
-        if (!this.connection.send(unicast[sendTo], sendTo)) {
-          // Stale / unreachable unicast — drop (do not re-queue; prevents log storms).
-        }
+      for (const [target, events] of Object.entries(unicast)) {
+        for (const batch of outboundBatches(events)) this.connection.send(batch, target);
       }
     }
 

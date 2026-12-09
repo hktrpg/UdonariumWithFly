@@ -17,7 +17,7 @@
     "streetscape:streets": "python scripts/streetscape/build-hk-street-sheets.py",
     "streetscape:streets:overrides": "python scripts/streetscape/build-hk-street-sheets.py --overrides-only",
     "e2e:smoke": "node scripts/write-git-version.mjs && playwright test",
-    "postinstall": "patch-package && node scripts/write-git-version.mjs"
+    "postinstall": "patch-package && node scripts/build-dice-patterns.cjs && node scripts/write-git-version.mjs"
   },
   "private": true,
   "dependencies": {

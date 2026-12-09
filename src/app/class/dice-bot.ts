@@ -1,12 +1,12 @@
-import GameSystemClass from 'bcdice/lib/game_system';
+import type GameSystemClass from 'bcdice/lib/game_system';
 
-import BCDiceLoader from './bcdice/bcdice-loader';
+import type BCDiceLoader from './bcdice/bcdice-loader';
 import { ChatMessage, ChatMessageContext } from './chat-message';
 import { ChatTab } from './chat-tab';
 import { SyncObject } from './core/synchronize-object/decorator';
 import { GameObject } from './core/synchronize-object/game-object';
 import { ObjectStore } from './core/synchronize-object/object-store';
-import { EventSystem } from './core/system';
+import { EventSystem, Network } from './core/system';
 import { PromiseQueue } from './core/system/util/promise-queue';
 import { StringUtil } from './core/system/util/string-util';
 import { DataElement } from './data-element';
@@ -48,12 +48,15 @@ interface DiceRollResult {
 }
 
 let loader: BCDiceLoader;
-let queue: PromiseQueue = initializeDiceBotQueue();
+let availableSystems: Set<string>;
+const queue = new PromiseQueue('DiceBotQueue');
+let catalog: Promise<void>;
+const matchers = new Map<number, RegExp>();
 
 @SyncObject('dice-bot')
 export class DiceBot extends GameObject {
-  //private static queue: PromiseQueue = DiceBot.initializeDiceBotQueue();
-  //public static loader = new BCDiceLoader();
+  private static rollSession = -1;
+  private static rollTail: Promise<void> = Promise.resolve();
 
   public static apiUrl: string = null;
   public static apiVersion: number = 2;
@@ -215,6 +218,18 @@ export class DiceBot extends GameObject {
   }
 
   static async rollCommandAsync(diceCommand: string, gameType='DiceBot', isTableFormat=false): Promise<DiceRollResult> {
+    const session = Network.sessionGeneration;
+    const previous = session === this.rollSession ? this.rollTail : Promise.resolve();
+    this.rollSession = session;
+    const waitForTurn = async () => { await previous; return session === Network.sessionGeneration; };
+    const result = this.evaluateCommand(diceCommand, gameType, isTableFormat, waitForTurn);
+    // A non-command can return immediately; following rolls still wait for all earlier rolls.
+    this.rollTail = Promise.allSettled([previous, result]).then(() => undefined);
+    return result;
+  }
+
+  private static async evaluateCommand(diceCommand: string, gameType: string, isTableFormat: boolean,
+    waitForTurn: () => Promise<boolean>): Promise<DiceRollResult> {
     //const text: string = StringUtil.toHalfWidth(diceCommand).replace("\u200b", ''); // remove zero-width space
     const text: string = diceCommand.replace("\u200b", ''); // remove zero-width space
     const regArray = /^(([sＳｓ][rＲｒ][eＥｅ][pＰｐ][eＥｅ][aＡａ][tＴｔ]|[rＲｒ][eＥｅ][pＰｐ][eＥｅ][aＡａ][tＴｔ]|[sＳｓ][rＲｒ][eＥｅ][pＰｐ]|[rＲｒ][eＥｅ][pＰｐ]|[sＳｓ][xＸｘ]|[xＸｘ])?([\d０-９]+)?[ 　]+)?([^\n]*)?/ig.exec(text);
@@ -258,6 +273,7 @@ export class DiceBot extends GameObject {
         }
       }
       if (isDiceRollTableMatch) {
+        if (!await waitForTurn()) return;
         finalResult.isFailure = false;
         finalResult.isDiceRollTable = true;
         finalResult.tableName = (diceRollTable.name && diceRollTable.name.length > 0) ? diceRollTable.name : translate('diceTable.unnamed');
@@ -352,10 +368,19 @@ export class DiceBot extends GameObject {
         if (!isChoice && !/^[a-zA-Z0-9!-/:-@¥[-`{-~\}]+$/.test(rollText)) return;
         // BCDice-API repeat feature not used yet (tall result format / outdated servers)
         //finalResult = await DiceBot.diceRollAsync(repCommand ? (repCommand + repeat + ' ' + rollText) : rollText, gameType, repCommand ? 1 : repeat);
+        if (!await waitForTurn()) return;
         finalResult = await DiceBot.diceRollAsync(rollText, gameType, repeat);
         finalResult.isSecret = finalResult.isSecret || isRepSecret;
       } else {
-        // Load unloaded dicebot and use COMMAND_PATTERN
+        const { systems, patterns } = (await import(/* webpackChunkName: "lib/bcdice/command-patterns" */ './bcdice/command-patterns.json')).default;
+        const index = Object.prototype.hasOwnProperty.call(systems, gameType) ? systems[gameType] : systems.DiceBot;
+        let matcher = matchers.get(index);
+        if (!matcher) {
+          matcher = new RegExp(patterns[index][0], patterns[index][1]);
+          matchers.set(index, matcher);
+        }
+        matcher.lastIndex = 0;
+        if (!matcher.test(rollText) || !await waitForTurn()) return;
         const gameSystem = await DiceBot.loadGameSystemAsync(gameType);
         if (!gameSystem.COMMAND_PATTERN.test(rollText)) return;
         for (let i = 0; i < repeat && i < 32; i++) {
@@ -388,8 +413,9 @@ export class DiceBot extends GameObject {
         let gameType: string = (chatMessage.tag || '').replace('noface', '').trim();
         gameType = gameType ? gameType : 'DiceBot';
         try {
+          const session = Network.sessionGeneration;
           const finalResult = await DiceBot.rollCommandAsync(chatMessage.text, gameType, true);
-          if (!finalResult || !finalResult.result) return;
+          if (session !== Network.sessionGeneration || !finalResult?.result) return;
           this.sendResultMessage(finalResult, chatMessage);
         } catch (e) {
           console.error(e);
@@ -638,9 +664,19 @@ export class DiceBot extends GameObject {
     }
   }
 
+  static loadCatalog(): Promise<void> {
+    if (this.apiUrl) return Promise.resolve();
+    return catalog ??= initializeDiceCatalog().catch(error => { catalog = undefined; throw error; });
+  }
+
   static async loadGameSystemAsync(gameType: string): Promise<GameSystemClass> {
-    return await queue.add(() => {
-      const id = this.diceBotInfos.some(info => info.id === gameType) ? gameType : 'DiceBot';
+    return queue.add(async () => {
+      if (!loader) {
+        const module = await import(/* webpackChunkName: "lib/bcdice/bcdice-loader" */ './bcdice/bcdice-loader');
+        loader = new module.default();
+        availableSystems = new Set(loader.listAvailableGameSystems().map(system => system.id));
+      }
+      const id = availableSystems.has(gameType) ? gameType : 'DiceBot';
       try {
         return loader.getGameSystemClass(id);
       } catch {
@@ -883,36 +919,13 @@ export class DiceBot extends GameObject {
     }
     return isPass;
   }
-/*
-  function initializeDiceBotQueue(): PromiseQueue {
-    let queue = new PromiseQueue('DiceBotQueue');
-    queue.add(async () => {
-      loader = new (await import(
-        
-        './bcdice/bcdice-loader')
-      ).default();
-      DiceBot.diceBotInfos = loader.listAvailableGameSystems()
-        .sort((a, b) => {
-          if (a.sortKey < b.sortKey) return -1;
-          if (a.sortKey > b.sortKey) return 1;
-          return 0;
-        });
-    });
-    return queue;
-  }
-*/
 }
 
-function initializeDiceBotQueue(): PromiseQueue {
-  // Stable lang codes (not translated labels): zh-TW → zh-CN → en → ja (untagged) → ko → Other
+async function initializeDiceCatalog(): Promise<void> {
+  const { gameSystems } = (await import(/* webpackChunkName: "lib/bcdice/catalog" */ 'bcdice/lib/bcdice/game_system_list.json')).default;
+  if (DiceBot.apiUrl) return;
   const langSortOrder = ['ChineseTraditional', 'SimplifiedChinese', 'English', 'Japanese', 'Korean', 'Other'];
-  let queue = new PromiseQueue('DiceBotQueue');
-  queue.add(async () => {
-    loader = new (await import(
-      /* webpackChunkName: "lib/bcdice/bcdice-loader" */
-      './bcdice/bcdice-loader')
-    ).default;
-    DiceBot.diceBotInfos = loader.listAvailableGameSystems()
+  DiceBot.diceBotInfos = gameSystems
     .filter(gameSystemInfo => gameSystemInfo.id != 'DiceBot')
     .sort((a ,b) => {
       const aKey: string = a.sortKey;
@@ -1008,6 +1021,4 @@ function initializeDiceBotQueue(): PromiseQueue {
       group.infos.push({ id: info.id, game: info.game });
     }
     DiceBot.diceBotInfosIndexed.push(group);
-  });
-  return queue;
 }

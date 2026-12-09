@@ -49,7 +49,8 @@ import {
   mediaHashFromName,
 } from './folder-backup-layout';
 import { RoomInviteService } from './room-invite.service';
-import { SaveDataService } from './save-data.service';
+import { modelFilePattern } from '@udonarium/terrain-model/direct-model-package';
+import { SaveDataService, RoomBackupSnapshot } from './save-data.service';
 import { ConnectionBusyService } from './connection-busy.service';
 import { PanelService } from './panel.service';
 import { BlobReader, BlobWriter, ZipReader } from '@zip.js/zip.js';
@@ -115,6 +116,7 @@ export interface RoomBackupMeta {
 }
 
 export interface FolderFlushOptions {
+  prepared?: { backup: RoomBackupSnapshot; writeRevision: number; contentRevision: number };
   timeoutMs?: number;
   /** Write even if current identity is Guest (use after role already switched). */
   bypassGuest?: boolean;
@@ -163,8 +165,11 @@ export class FolderBackupService implements OnDestroy {
   private listening = false;
   private dirty = false;
   private writing = false;
-  private writeAgain = false;
-  private writePromise: Promise<void> | null = null;
+  private bindingRevision = 0;
+  private writeRevision = 0;
+  private contentRevision = 0;
+  private buildingLiveBackup = false;
+  private writePromise: Promise<boolean> | null = null;
   private leaveFlushPromise: Promise<void> | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private minIntervalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -237,12 +242,12 @@ export class FolderBackupService implements OnDestroy {
 
   /** Unwritten or in-flight folder backup work remains. */
   get hasPendingWrite(): boolean {
-    return this.dirty || this.writing || !!this.writePromise || this.writeAgain;
+    return this.dirty || this.writing || !!this.writePromise;
   }
 
   /** Bound folder already holds the current room state (safe to reload without flush). */
   get isBackupCurrent(): boolean {
-    return this.isReady
+    return this.hasFolder && this.isReady
       && this.lastWriteAt > 0
       && !this.hasPendingWrite
       && !!this.activeRoomId
@@ -298,18 +303,21 @@ export class FolderBackupService implements OnDestroy {
     }
 
     this.setStatus('unbound');
+    let binding = this.bindingRevision;
     try {
       const stored = await localForage.getItem<FileSystemDirectoryHandle>(FolderBackupService.STORAGE_KEY);
-      if (stored) {
-        this.dirHandle = stored;
-        this.folderName = stored.name || '';
+      if (stored && binding === this.bindingRevision) {
+        this.setFolder(stored);
+        binding = this.bindingRevision;
         const perm = await this.queryPermission(stored);
-        this.setStatus(perm === 'granted' ? 'ready' : 'needAuth');
+        if (binding === this.bindingRevision) this.setStatus(perm === 'granted' ? 'ready' : 'needAuth');
       }
     } catch (e) {
       console.warn('FolderBackup restore handle failed', e);
-      this.dirHandle = null;
-      this.setStatus('unbound');
+      if (binding === this.bindingRevision) {
+        this.setFolder(null);
+        this.setStatus('unbound');
+      }
     }
 
     EventSystem.register(this)
@@ -341,37 +349,51 @@ export class FolderBackupService implements OnDestroy {
     if (FolderBackupService._instance === this) FolderBackupService._instance = null;
   }
 
+  private setFolder(handle: FileSystemDirectoryHandle | null) {
+    this.bindingRevision++;
+    this.dirHandle = handle;
+    this.folderName = handle?.name || '';
+    this.lastWriteRoomId = '';
+    this.lastWriteAt = 0;
+    this.lastSavedAt = null;
+    this.lastError = '';
+    this.clearTimers();
+    this.dirty = false;
+  }
+
   async bindFolder(): Promise<boolean> {
     if (!this.isSupported) {
       this.setStatus('unsupported');
       return false;
     }
+    let binding = this.bindingRevision;
     try {
       // Music preference first; only then ask for the folder.
       const includeAudio = await this.saveDataService.askIncludeAudio('folder');
-      if (includeAudio == null) {
+      if (includeAudio == null || binding !== this.bindingRevision) {
         return false;
       }
 
       const handle = await window.showDirectoryPicker!({ mode: 'readwrite' });
+      if (binding !== this.bindingRevision) return false;
       const perm = await this.requestPermission(handle);
+      if (binding !== this.bindingRevision) return false;
+      this.setFolder(handle);
+      binding = this.bindingRevision;
       if (perm !== 'granted') {
-        this.dirHandle = handle;
-        this.folderName = handle.name || '';
         this.setStatus('needAuth');
         return false;
       }
 
-      this.dirHandle = handle;
-      this.folderName = handle.name || '';
       await localForage.setItem(FolderBackupService.STORAGE_KEY, handle);
+      if (binding !== this.bindingRevision) return false;
       this.lastError = '';
       this.setStatus('ready');
       FolderMediaHydrator.invalidateIndex();
       void this.onNetworkOpen();
       return true;
     } catch (e) {
-      if ((e as DOMException)?.name === 'AbortError') return false;
+      if (binding !== this.bindingRevision || (e as DOMException)?.name === 'AbortError') return false;
       console.warn('FolderBackup bind failed', e);
       this.lastError = String((e as Error)?.message || e);
       this.setStatus('error');
@@ -380,9 +402,12 @@ export class FolderBackupService implements OnDestroy {
   }
 
   async requestAccess(): Promise<boolean> {
-    if (!this.dirHandle) return this.bindFolder();
+    const dir = this.dirHandle;
+    if (!dir) return this.bindFolder();
+    const binding = this.bindingRevision;
     try {
-      const perm = await this.requestPermission(this.dirHandle);
+      const perm = await this.requestPermission(dir);
+      if (binding !== this.bindingRevision) return false;
       if (perm !== 'granted') {
         this.setStatus('needAuth');
         return false;
@@ -393,6 +418,7 @@ export class FolderBackupService implements OnDestroy {
       void this.onNetworkOpen();
       return true;
     } catch (e) {
+      if (binding !== this.bindingRevision) return false;
       console.warn('FolderBackup requestAccess failed', e);
       this.lastError = String((e as Error)?.message || e);
       this.setStatus('needAuth');
@@ -401,13 +427,8 @@ export class FolderBackupService implements OnDestroy {
   }
 
   async unbindFolder(): Promise<void> {
-    this.clearTimers();
-    this.dirty = false;
-    this.writeAgain = false;
-    this.dirHandle = null;
-    this.folderName = '';
-    this.lastSavedAt = null;
-    this.lastError = '';
+    this.setFolder(null);
+    const binding = this.bindingRevision;
     this.listening = false;
     this.lastRoomSnapshot = null;
     try {
@@ -415,20 +436,44 @@ export class FolderBackupService implements OnDestroy {
     } catch (e) {
       console.warn(e);
     }
+    if (binding !== this.bindingRevision) return;
     this.setStatus(this.isSupported ? 'unbound' : 'unsupported');
     FolderMediaHydrator.invalidateIndex();
   }
 
   markDirty() {
-    if (!this.canAutoWrite) return;
+    this.contentRevision++;
+    if (!this.canAutoWrite || !this.listening || this.suspendAutoWrite || this.buildingLiveBackup) return;
+    this.captureRoomSnapshot();
     this.dirty = true;
     this.scheduleWrite();
   }
 
-  async flush(options?: FolderFlushOptions): Promise<boolean> {
-    if (!this.dirHandle) {
-      return false;
+  /** A manual save previews the exact files passed to the writer. Background flushes use the saved preference. */
+  async saveWithPreview(): Promise<boolean> {
+    const session = Network.sessionGeneration;
+    if (!await this.ensureBound() || session !== Network.sessionGeneration) return false;
+    const binding = this.bindingRevision;
+    const current = () => binding === this.bindingRevision && session === Network.sessionGeneration;
+    let notice = '';
+    while (current()) {
+      const writeRevision = this.writeRevision;
+      const contentRevision = this.contentRevision;
+      const backup = await this.saveDataService.previewRoom('folder', notice);
+      if (!backup || !current()) return false;
+      const saved = await this.flush({ prepared: { backup, writeRevision, contentRevision } });
+      if (saved || writeRevision === this.writeRevision) return saved;
+      notice = this.i18n.t('session.backupUpdated');
     }
+    return false;
+  }
+
+  async flush(options?: FolderFlushOptions): Promise<boolean> {
+    const dir = this.dirHandle;
+    const binding = this.bindingRevision;
+    const session = Network.sessionGeneration;
+    const current = () => binding === this.bindingRevision && session === Network.sessionGeneration;
+    if (!dir) return false;
     // Mid-load ObjectStore is lobby defaults or a half-parsed ZIP — do not persist it.
     if (this.suspendAutoWrite && !options?.allowLeave) {
       return false;
@@ -452,9 +497,11 @@ export class FolderBackupService implements OnDestroy {
     }
 
     if (this.status === 'needAuth' || this.status === 'error' || this.status === 'unbound' || options?.requestAuth) {
-      let perm = await this.queryPermission(this.dirHandle);
+      let perm = await this.queryPermission(dir);
+      if (!current()) return false;
       if (perm !== 'granted' && options?.requestAuth) {
-        perm = await this.requestPermission(this.dirHandle);
+        perm = await this.requestPermission(dir);
+        if (!current()) return false;
       }
       if (perm !== 'granted') {
         this.setStatus('needAuth');
@@ -464,16 +511,11 @@ export class FolderBackupService implements OnDestroy {
       this.setStatus(this.writing ? 'writing' : 'ready');
     }
 
-    this.clearTimers();
-    this.dirty = true;
     const timeoutMs = options?.timeoutMs ?? FolderBackupService.DEFAULT_FLUSH_TIMEOUT_MS;
-    const writeAtBefore = this.lastWriteAt;
     try {
-      await this.withTimeout(this.flushWrites(options), timeoutMs);
-      if (this.lastError) return false;
-      // A concurrent markDirty during flush must not look like failure after a successful write.
-      return this.lastWriteAt > writeAtBefore || (!this.dirty && !this.lastError);
+      return await this.withTimeout(this.performWrite(options ?? {}, true), timeoutMs);
     } catch (e) {
+      if (!current()) return false;
       console.warn('FolderBackup flush failed', e);
       this.lastError = String((e as Error)?.message || e);
       return false;
@@ -572,6 +614,7 @@ export class FolderBackupService implements OnDestroy {
       if (!zipHandle) throw new Error('Missing zip handle');
       const zipName = slot.zipFile || room.zipFile || `${room.roomId}.zip`;
       const file = await zipHandle.getFile();
+      FolderMediaHydrator.instance.setSlotAudioPolicy(true);
       folderBackupDebug('loadRoomBackup legacy zip', { zipName, bytes: file.size });
       await FileArchiver.instance.load([
         new File([file], zipName, { type: 'application/zip' }),
@@ -586,14 +629,15 @@ export class FolderBackupService implements OnDestroy {
     }
 
     if (!this.dirHandle) throw new Error('No folder');
-    const files = await this.collectV2SlotFiles(room.roomId, slot);
+    const { files, includeAudio, missingModels } = await this.collectV2SlotFiles(room.roomId, slot);
+    FolderMediaHydrator.instance.setSlotAudioPolicy(includeAudio);
     if (!files.length) throw new Error('Empty backup slot');
     folderBackupDebug('loadRoomBackup v2 files', {
       count: files.length,
       names: files.slice(0, 20).map(f => f.name),
       totalBytes: files.reduce((s, f) => s + (f.size || 0), 0),
     });
-    await FileArchiver.instance.load(files);
+    await FileArchiver.instance.load(files, missingModels);
     folderBackupDebug('loadRoomBackup FileArchiver.load done (v2)');
     try {
       await FolderMediaHydrator.instance.hydrateRoomReferencedMedia();
@@ -1169,7 +1213,6 @@ export class FolderBackupService implements OnDestroy {
     this.listening = false;
     this.clearTimers();
     this.dirty = false;
-    this.writeAgain = false;
     this.lastRoomSnapshot = null;
     this.contentTrusted = false;
     this.joinQuarantine = false;
@@ -1191,10 +1234,7 @@ export class FolderBackupService implements OnDestroy {
   }
 
   private onGameObjectDirty(aliasName?: string) {
-    if (this.suspendAutoWrite || !this.listening || !this.canAutoWrite) return;
-    if (aliasName === PeerCursor.aliasName) return;
-    this.captureRoomSnapshot();
-    this.markDirty();
+    if (aliasName !== PeerCursor.aliasName) this.markDirty();
   }
 
   private scheduleWrite() {
@@ -1220,122 +1260,84 @@ export class FolderBackupService implements OnDestroy {
     await this.performWrite({});
   }
 
-  private async flushWrites(options?: FolderFlushOptions): Promise<void> {
-    // Suspend auto dirty while flushing — prepareRoomSnapshot / AFTER_ROOM_SAVE
-    // otherwise markDirty mid-write and force a second full buildRoomFiles (slow).
-    const prevSuspend = this.suspendAutoWrite;
-    this.suspendAutoWrite = true;
-    this.clearTimers();
-    try {
-      if (this.writePromise) {
-        try {
-          await this.writePromise;
-        } catch {
-          // Retry below.
-        }
-      }
-      this.dirty = true;
-      this.writeAgain = false;
-      await this.performWrite(options || {});
-      // Second pass only if another explicit writer joined mid-flight (writeAgain),
-      // not for UI/sync noise while we were suspended.
-      if (this.writeAgain) {
-        this.writeAgain = false;
-        this.dirty = true;
-        await this.performWrite(options || {});
-      }
-    } finally {
-      this.suspendAutoWrite = prevSuspend;
-    }
-  }
-
-  private async performWrite(options: FolderFlushOptions): Promise<void> {
-    if (this.writePromise) {
-      this.writeAgain = true;
-      this.dirty = true;
-      await this.writePromise;
-      if (!this.dirty && !this.writeAgain) return;
-    }
-
-    if (!this.dirHandle) return;
-    if (Network.GuestMode() && !options.bypassGuest) return;
-
-    const snapshot = options.snapshot || this.resolveSnapshot(options.allowLeave);
-    if (!snapshot || !this.isSafeRoomFileName(snapshot.roomId)) return;
-
-    this.writing = true;
-    this.dirty = false;
-    this.writeAgain = false;
-    this.setStatus('writing');
+  private async performWrite(options: FolderFlushOptions, force = false): Promise<boolean> {
+    const dir = this.dirHandle;
+    const binding = this.bindingRevision;
+    const session = Network.sessionGeneration;
+    const current = () => binding === this.bindingRevision && session === Network.sessionGeneration;
+    const snapshot = options.snapshot ?? this.resolveSnapshot(options.allowLeave);
+    if (!dir || !snapshot || !this.isSafeRoomFileName(snapshot.roomId)) return false;
+    const prepared = options.prepared;
+    const previous = this.writePromise;
 
     const run = async () => {
-      // Pose flush / AFTER_ROOM_SAVE emit UPDATE_GAME_OBJECT; ignore them mid-write
-      // so we do not immediately schedule a second full pack+zip.
-      const prevSuspend = this.suspendAutoWrite;
-      this.suspendAutoWrite = true;
+      if (previous) await previous.catch(() => false);
+      if (!current() || (!force && !this.dirty) || (Network.GuestMode() && !options.bypassGuest)
+        || (this.suspendAutoWrite && !options.allowLeave)) return false;
+      // Compare under the writer lock, including commits made while this request was queued.
+      if (prepared && prepared.writeRevision !== this.writeRevision) return false;
+
+      this.clearTimers();
+      this.writing = true;
+      this.dirty = false;
+      this.setStatus('writing');
       try {
-        let metaAuth: {
-          allowUser: boolean;
-          allowGuest: boolean;
-          secrets?: FolderBackupSecretsBlob;
-        } | undefined;
-        if (snapshot.auth) {
-          metaAuth = await this.resolveMetaAuthForWrite(
-            snapshot.roomId,
-            snapshot.auth,
-            snapshot.roomName || '',
-          );
-        }
-        // Freeze previous latest into recent/calendar slots BEFORE overwriting latest.
-        // (Post-write promote stamped slots with the new latestAt and prune/list hid them.)
+        const metaAuth = snapshot.auth
+          ? await this.resolveMetaAuthForWrite(dir, snapshot.roomId, snapshot.auth, snapshot.roomName)
+          : undefined;
+        if (!current()) return false;
         try {
-          await this.archiveDueRetentionSlots(snapshot.roomId);
+          await this.archiveDueRetentionSlots(dir, snapshot.roomId);
         } catch (e) {
           console.warn('FolderBackup retention archive failed (continuing latest write)', e);
         }
-        // Capture while the map is still painted; write after state save.
-        const previewBlob = await this.capturePreviewBlob();
+        if (!current()) return false;
+        const preview = await this.capturePreviewBlob();
+        if (!current()) return false;
+        this.buildingLiveBackup = !prepared;
         await this.saveDataService.saveRoomToDirectoryAsync(
-          this.dirHandle,
-          snapshot.roomId,
-          snapshot.displayName,
-          undefined,
-          metaAuth
+          dir, snapshot.roomId, snapshot.displayName, undefined, metaAuth,
+          prepared?.backup.includeAudio, prepared?.backup, () => {
+            this.buildingLiveBackup = false;
+            return current();
+          }
         );
-        await this.writeLatestPreview(snapshot.roomId, previewBlob);
+        if (!current()) return false;
+        this.writeRevision++;
+        await this.writeLatestPreview(dir, snapshot.roomId, preview);
+        if (!current()) return false;
         this.lastWriteAt = Date.now();
         this.lastWriteRoomId = snapshot.roomId;
-        this.lastSavedAt = new Date().toISOString();
+        this.lastSavedAt = new Date(this.lastWriteAt).toISOString();
         this.lastError = '';
-        this.activeRoomId = snapshot.roomId;
-        this.setStatus('ready');
+        if (Network.peer?.roomId === snapshot.roomId) this.activeRoomId = snapshot.roomId;
+        if (prepared && prepared.contentRevision !== this.contentRevision) this.dirty = true;
         FolderMediaHydrator.invalidateIndex();
+        return true;
       } catch (e) {
+        if (!current()) return false;
         console.warn('FolderBackup write failed', e);
         this.lastError = String((e as Error)?.message || e);
         this.dirty = true;
-        const perm = this.dirHandle ? await this.queryPermission(this.dirHandle) : 'denied';
-        this.setStatus(perm === 'granted' ? 'error' : 'needAuth');
-        throw e;
+        const perm = await this.queryPermission(dir).catch(() => 'denied');
+        if (current()) this.setStatus(perm === 'granted' ? 'error' : 'needAuth');
+        return false;
       } finally {
-        this.suspendAutoWrite = prevSuspend;
         this.writing = false;
-        if (this.writeAgain) {
-          this.writeAgain = false;
-          this.dirty = true;
-        }
-        if (this.dirty && !options.bypassGuest && !options.allowLeave) {
-          this.scheduleWrite();
-        } else if (this.status === 'writing') {
-          this.setStatus('ready');
-        }
+        this.buildingLiveBackup = false;
+        if (binding === this.bindingRevision && this.status === 'writing') this.setStatus('ready');
+        if (current() && this.dirty && !options.bypassGuest && !options.allowLeave) this.scheduleWrite();
       }
     };
 
-    this.writePromise = run().finally(() => {
-      this.writePromise = null;
-    });
-    await this.writePromise;
+    // A single tail serializes automatic, manual and leave writes, including failed attempts.
+    const work = Promise.resolve().then(run);
+    this.writePromise = work;
+    try {
+      return await work;
+    } finally {
+      if (this.writePromise === work) this.writePromise = null;
+    }
   }
 
   private resolveSnapshot(allowLeave?: boolean): RoomSnapshot | null {
@@ -1382,6 +1384,7 @@ export class FolderBackupService implements OnDestroy {
    * - if no prior secrets, omit empty encrypted blob entirely
    */
   private async resolveMetaAuthForWrite(
+    dir: FileSystemDirectoryHandle,
     roomId: string,
     capture: RoomBackupAuthSettings,
     roomNameHint: string = '',
@@ -1400,7 +1403,7 @@ export class FolderBackupService implements OnDestroy {
       guestPassword: String(capture.guestPassword || ''),
     };
 
-    const existingMeta = await this.readExistingMeta(roomId);
+    const existingMeta = await this.readExistingMeta(dir, roomId);
     const existingPasswords = existingMeta
       ? await this.secretPasswordsFromMeta(existingMeta)
       : null;
@@ -1467,17 +1470,17 @@ export class FolderBackupService implements OnDestroy {
     };
   }
 
-  private async readExistingMeta(roomId: string): Promise<RoomBackupMeta | null> {
-    if (!this.dirHandle || !this.isSafeRoomFileName(roomId)) return null;
+  private async readExistingMeta(dir: FileSystemDirectoryHandle, roomId: string): Promise<RoomBackupMeta | null> {
+    if (!this.isSafeRoomFileName(roomId)) return null;
     // Prefer v2 room.meta.json
     try {
-      const roomsDir = await this.dirHandle.getDirectoryHandle(ROOMS_DIR);
+      const roomsDir = await dir.getDirectoryHandle(ROOMS_DIR);
       const roomDir = await roomsDir.getDirectoryHandle(roomId);
       const fileHandle = await roomDir.getFileHandle(ROOM_META_FILE);
       return JSON.parse(await (await fileHandle.getFile()).text()) as RoomBackupMeta;
     } catch { /* fall through */ }
     try {
-      const fileHandle = await this.dirHandle.getFileHandle(`${roomId}.meta.json`);
+      const fileHandle = await dir.getFileHandle(`${roomId}.meta.json`);
       return JSON.parse(await (await fileHandle.getFile()).text()) as RoomBackupMeta;
     } catch {
       return null;
@@ -1501,13 +1504,11 @@ export class FolderBackupService implements OnDestroy {
     }
   }
 
-  private async writeLatestPreview(roomId: string, blob?: Blob | null): Promise<void> {
-    if (!this.dirHandle || !this.isSafeRoomFileName(roomId)) return;
+  private async writeLatestPreview(dir: FileSystemDirectoryHandle, roomId: string, preview: Blob | null): Promise<void> {
+    if (!preview) return;
     try {
-      const preview = blob ?? await this.capturePreviewBlob();
-      if (!preview) return;
       const roomDir = await FileArchiver.instance.ensureDirectoryPath(
-        this.dirHandle,
+        dir,
         [ROOMS_DIR, roomId, LATEST_DIR]
       );
       await FileArchiver.instance.writeBlobToDirectory(roomDir, PREVIEW_FILE, preview);
@@ -1520,10 +1521,9 @@ export class FolderBackupService implements OnDestroy {
    * Copy current `latest/` into recent/calendar slots when their intervals are due.
    * Must run before the next latest overwrite so checkpoints keep older content and timestamps.
    */
-  private async archiveDueRetentionSlots(roomId: string): Promise<void> {
-    if (!this.dirHandle) return;
+  private async archiveDueRetentionSlots(dir: FileSystemDirectoryHandle, roomId: string): Promise<void> {
     const archiver = FileArchiver.instance;
-    const roomDir = await archiver.ensureDirectoryPath(this.dirHandle, [ROOMS_DIR, roomId]);
+    const roomDir = await archiver.ensureDirectoryPath(dir, [ROOMS_DIR, roomId]);
 
     let latestDir: FileSystemDirectoryHandle;
     try {
@@ -1733,8 +1733,8 @@ export class FolderBackupService implements OnDestroy {
     };
   }
 
-  private async collectV2SlotFiles(roomId: string, slot: RoomBackupSlot): Promise<File[]> {
-    if (!this.dirHandle) return [];
+  private async collectV2SlotFiles(roomId: string, slot: RoomBackupSlot): Promise<RoomBackupSnapshot & { missingModels: string[] }> {
+    if (!this.dirHandle) throw new Error('No folder');
     const archiver = FileArchiver.instance;
     const roomDir = await this.dirHandle.getDirectoryHandle(ROOMS_DIR).then(d => d.getDirectoryHandle(roomId));
     let slotDir: FileSystemDirectoryHandle;
@@ -1773,8 +1773,16 @@ export class FolderBackupService implements OnDestroy {
     }
 
     const mediaDir = await this.dirHandle.getDirectoryHandle(MEDIA_DIR);
+    let slotAudio = manifest?.includeAudio;
+    if (slotAudio == null && slot.id === 'latest') {
+      // Older manifests recorded this choice only in the latest room metadata.
+      try {
+        const meta = await (await roomDir.getFileHandle(ROOM_META_FILE)).getFile();
+        slotAudio = (JSON.parse(await meta.text()) as FolderBackupRoomMetaV2).includeAudio;
+      } catch { /* Older backups without a recorded choice retain their normal restore behaviour. */ }
+    }
     const mediaNames = new Set<string>();
-    if (manifest?.media?.length) {
+    if (Array.isArray(manifest?.media)) {
       for (const m of manifest.media) {
         if (m.name) mediaNames.add(m.name);
       }
@@ -1793,7 +1801,13 @@ export class FolderBackupService implements OnDestroy {
           if (!/\.(xml|json)$/i.test(entry.filename || '')) continue;
           try {
             const blob = await entry.getData(new BlobWriter());
-            texts.push(await blob.text());
+            const text = await blob.text();
+            if (entry.filename === 'fly_backupContents.json') {
+              if (slotAudio == null) {
+                const previous = JSON.parse(text);
+                if (previous.excludedAudio > 0 && !previous.audioFiles?.length && !previous.audioLinks) slotAudio = false;
+              }
+            } else texts.push(text);
           } catch { /* skip entry */ }
         }
         await zipReader.close();
@@ -1818,6 +1832,7 @@ export class FolderBackupService implements OnDestroy {
 
     const missing: string[] = [];
     for (const name of mediaNames) {
+      if (slotAudio === false && MimeType.isAudioFile({ name })) continue;
       try {
         const file = await (await mediaDir.getFileHandle(name)).getFile();
         // Prefer extension-based MIME: File System Access often leaves file.type empty,
@@ -1835,7 +1850,7 @@ export class FolderBackupService implements OnDestroy {
       );
       // Do not hard-fail: room XML can still load; hydrator / peers may fill gaps.
     }
-    return loadFiles;
+    return { files: loadFiles, includeAudio: slotAudio !== false, missingModels: missing.filter(name => modelFilePattern.test(name)) };
   }
 
   private async secretPasswordsFromMeta(meta: RoomBackupMeta): Promise<{
